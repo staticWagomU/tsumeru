@@ -17,7 +17,7 @@ node dist/cli.js run --repo /path/to/app --config /path/to/trusted/project.json 
   --goal "Reduce GET /items latency while preserving the response"
 ```
 
-The target must be a Git repository with a root `package.json` and tracked TypeScript source. The initial snapshot comes from `HEAD`. Local changes are recorded in the run log and stay in the original checkout. Use `--target 300` to override the configured target before a run, and `--out /path/to/runs` to override the default output directory, `~/.ai/tsumeru/runs`.
+The target must be a Git repository with a root `package.json` and tracked TypeScript source. The initial snapshot comes from `HEAD` by default. Set `baselineCommit` in the project configuration to a full Git commit ID to start every run from that exact version. Each run regenerates its configured tests and remeasures the baseline in fresh snapshots. The run record includes both the selected commit and the checkout HEAD. Local changes are recorded in the run log and stay in the original checkout. Use `--target 300` to override the configured target before a run, and `--out /path/to/runs` to override the default output directory, `~/.ai/tsumeru/runs`.
 
 ## Continue beyond the target
 

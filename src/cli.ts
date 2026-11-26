@@ -98,7 +98,11 @@ async function run({ repo, config, configFile, output, runId, goal, testsOnly }:
   };
   try {
     await save("discovering");
-    const commit = await git(repo, "rev-parse", "HEAD");
+    const checkoutHead = await git(repo, "rev-parse", "HEAD");
+    const commit = config.baselineCommit ?? checkoutHead;
+    if (config.baselineCommit && await git(repo, "cat-file", "-t", commit).catch(() => undefined) !== "commit") {
+      throw new Error(`baselineCommit ${commit} is not a local commit in the target repository`);
+    }
     const localChanges = await git(repo, "status", "--porcelain");
     await git(temp, "clone", "--local", "--no-hardlinks", "--no-checkout", "--", repo, work);
     const files = (await git(work, "ls-tree", "-r", "--name-only", commit)).split("\n");
@@ -106,7 +110,7 @@ async function run({ repo, config, configFile, output, runId, goal, testsOnly }:
       JSON.parse(await gitOutput(work, "show", commit + ":package.json")),
     ) : undefined;
     repositoryInfo = {
-      commit, localChanges, scripts: Object.keys(manifest?.scripts ?? {}),
+      commit, checkoutHead, localChanges, scripts: Object.keys(manifest?.scripts ?? {}),
       manifests: files.filter((file) => /(?:^|\/)package\.json$/.test(file)),
       lockfiles: files.filter((file) => /(?:^|\/)(?:bun\.lockb?|package-lock\.json|pnpm-lock\.yaml|yarn\.lock)$/.test(file)),
       ci: files.filter((file) => file.startsWith(".github/workflows/")),

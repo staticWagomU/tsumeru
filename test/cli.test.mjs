@@ -12,7 +12,7 @@ const fixture = (name) => fileURLToPath(new URL(`./fixtures/${name}.mjs`, import
 const readJSON = async (path) => JSON.parse(await readFile(path, "utf8"));
 const seed = { id: "seed", sha256: "0".repeat(64) };
 
-async function setup(context, { mode = "improve", releaseMode, container, browser = false, defaultSearch = false, ...overrides } = {}) {
+async function setup(context, { mode = "improve", releaseMode, container, browser = false, defaultSearch = false, pinInitial = false, ...overrides } = {}) {
   const root = await mkdtemp(join(await realpath(tmpdir()), "tsumeru-test-"));
   context.after(() => rm(root, { recursive: true, force: true }));
   const repo = join(root, "repo");
@@ -34,6 +34,12 @@ async function setup(context, { mode = "improve", releaseMode, container, browse
   git("init", "-q", "-b", "main");
   git("add", ".");
   git("-c", "user.name=Fixture", "-c", "user.email=fixture@localhost", "commit", "-qm", "initial");
+  const initial = git("rev-parse", "HEAD");
+  if (pinInitial) {
+    await writeFile(join(repo, "src/items.ts"), 'export async function listItems() { return ["changed HEAD"]; }');
+    git("add", "src/items.ts");
+    git("-c", "user.name=Fixture", "-c", "user.email=fixture@localhost", "commit", "-qm", "later version");
+  }
   const head = git("rev-parse", "HEAD");
   const config = join(root, "config.json");
   const node = process.execPath;
@@ -42,6 +48,7 @@ async function setup(context, { mode = "improve", releaseMode, container, browse
   await writeFile(state, JSON.stringify(seed));
   await writeFile(config, JSON.stringify({
     scenario: "GET /items", metric: "latency in milliseconds", target: 45,
+    ...(pinInitial ? { baselineCommit: initial } : {}),
     allowedFiles: ["src/items.ts"],
     checks: [{ name: "response-contract", command: [node, fixture("http"), "check"] }],
     measure: [node, fixture("http"), "measure"],
@@ -380,4 +387,17 @@ test("a fuzz mismatch prevents candidate promotion and keeps a replayable case i
   assert.deepEqual(result.staging, seed);
   const records = (await readFile(join(result.output, "fuzz.jsonl"), "utf8")).trim().split("\n").map(line => JSON.parse(line));
   assert.deepEqual(records.map(r => [r.stage, r.status, r.completed]), [["baseline","passed",16], ["candidate","mismatch",7]]);
+});
+
+test("runs from the pinned original commit even after the checkout advances", async context => {
+  const fixture = await setup(context, { pinInitial: true, target: 1000 });
+  const first = await fixture.run();
+  const second = await fixture.run();
+  for (const run of [first, second]) {
+    assert.equal(run.state, "already-at-target", run.reason);
+    assert.notEqual(run.record.repositoryInfo.checkoutHead, run.record.original.commit);
+    assert.equal(run.record.repositoryInfo.commit, run.record.original.commit);
+  }
+  assert.equal(first.record.original.commit, second.record.original.commit);
+  assert.notEqual(first.record.runId, second.record.runId);
 });

@@ -308,7 +308,11 @@ function eventsFromRun(run, evaluation, patches, { fuzz = [], properties } = {})
     title: "基点の検証",
     commits: short(run.base?.commit),
     result: base && measurement(undefined, base.primary, undefined, metricUnit),
-    reason: base ? undefined : "基点の測定記録はありません。",
+    reason: [
+      run.original?.commit && "実行開始時のソース " + short(run.original.commit),
+      run.original?.commit && run.original.commit !== run.base?.commit && "生成テストを加えた基点 " + short(run.base?.commit),
+      base ? undefined : "基点の測定記録はありません。",
+    ].filter(Boolean).join(" · "),
   });
   for (const trial of run.trials) {
     const candidate = evaluation.comparisons.find(

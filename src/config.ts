@@ -36,6 +36,7 @@ const runner = z.discriminatedUnion("kind", [
 ]);
 
 export const settings = z.strictObject({
+  baselineCommit: z.string().regex(/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/, "Expected a full Git commit ID").optional(),
   fuzz: z.strictObject({
     command: command.refine(args => args.includes("{seed}") && args.includes("{cases}"), "Include {seed} and {cases} arguments"),
     seed: z.number().int().min(0).max(0xffffffff),
