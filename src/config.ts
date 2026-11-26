@@ -36,6 +36,11 @@ const runner = z.discriminatedUnion("kind", [
 ]);
 
 export const settings = z.strictObject({
+  fuzz: z.strictObject({
+    command: command.refine(args => args.includes("{seed}") && args.includes("{cases}"), "Include {seed} and {cases} arguments"),
+    seed: z.number().int().min(0).max(0xffffffff),
+    cases: z.number().int().min(1).max(10000),
+  }).optional(),
   testGeneration: z.strictObject({
     contract: z.string().trim().min(1),
     directory: z.string().regex(/^(?:[a-zA-Z0-9_-]+\/)*[a-zA-Z0-9_-]+$/),

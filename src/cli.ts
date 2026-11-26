@@ -85,6 +85,7 @@ async function run({ repo, config, configFile, output, runId, goal, testsOnly }:
     await writeJson(join(output, "run.json"), {
       runId, state, reason, goal, scenario: config.scenario, metric: config.metric, target: config.target,
       policy: {
+        fuzz: config.fuzz && { seed: config.fuzz.seed, cases: config.fuzz.cases },
         allowedFiles: config.allowedFiles, samples: config.samples, secondaryMax: config.secondaryMax,
         minImprovementPercent: config.minImprovementPercent, maxCandidates: config.maxCandidates,
         explorationTimeoutMs: config.explorationTimeoutMs, finalTimeoutMs: config.finalTimeoutMs,
@@ -128,9 +129,10 @@ async function run({ repo, config, configFile, output, runId, goal, testsOnly }:
       base = best = qualified.artifact;
       properties = qualified.properties;
       if (testsOnly) return await save("tests-qualified");
+      await save("verifying-baseline");
     }
     const evaluator = new Evaluation(config, temp, output, runner, properties);
-    const initialChecks = await evaluator.check(base, budget);
+    const initialChecks = await evaluator.check(base, budget, "baseline");
     if (initialChecks.kind !== "passed") return await save("insufficient-verification", initialChecks.reason);
     const initial = await evaluator.paired(base, base, budget);
     comparisons.push({ stage: "baseline", ...initial });
@@ -198,7 +200,7 @@ async function run({ repo, config, configFile, output, runId, goal, testsOnly }:
         await git(work, "diff", "--binary", "--output", join(output, patchFile), parent.commit, applied.commit);
         const artifact = await snapshot(work, applied.commit, join(output, `candidate-${number}.tar`));
         entry = { ...entry, artifact, patchFile, changedFiles: changed.split("\n") };
-        const checks = await evaluator.check(artifact, budget);
+        const checks = await evaluator.check(artifact, budget, "candidate");
         if (checks.kind !== "passed") {
           trials.push({ ...entry, state: "rejected", reason: checks.reason });
           continue;
@@ -227,7 +229,7 @@ async function run({ repo, config, configFile, output, runId, goal, testsOnly }:
           assertRunning();
           const finalBudget = deadline(config.finalTimeoutMs);
           const finalEvaluator = new Evaluation(config, temp, output, finalRunner, properties);
-          const finalChecks = await finalEvaluator.check(artifact, finalBudget);
+          const finalChecks = await finalEvaluator.check(artifact, finalBudget, "final");
           if (finalChecks.kind !== "passed") return { kind: "rejected", reason: finalChecks.reason } as const;
           return { kind: "measured", comparison: await finalEvaluator.paired(initialArtifact, artifact, finalBudget) } as const;
         }).finally(() => {

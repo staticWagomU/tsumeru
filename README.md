@@ -175,3 +175,17 @@ An optional `format` argv runs a trusted formatter on the host before qualificat
 The factory freezes the qualified tests and runs them on each candidate and again during final verification. The test files are included in the cumulative patch and verified artifact. `tests.patch` contains just the qualified tests. `test-generation.json` records their identities, seed, case count and per-mutant verdicts. `test-plan.json` preserves the exact properties and fault edits for inspection.
 
 Use `tsumeru tests --repo /path/to/app --config /path/to/project.json` to qualify tests separately. For Vitest, use `"framework": "vitest"` and a command that runs the selected test file with console output enabled. Each command runs in a clean snapshot and needs access to the project's test dependencies. Custom proposers receive a `task: "generate-tests"` request and return `imports`, `properties` (name and body), and `mutants` (name, property, path, find and replace).
+
+## Differential fuzz tests
+
+Configure a trusted harness to generate valid inputs for the operation and compare the candidate's behavior with a pinned reference or an independent specification. For example, an image harness can vary dimensions, colors, opacity, and palette modes and compare the output pixels and metadata.
+
+```json
+"fuzz": {
+  "command": ["node", "/harness/compare-images.mjs", "{seed}", "{cases}"],
+  "seed": 20261127,
+  "cases": 256
+}
+```
+
+The baseline, each candidate that passes prior checks, and its independent final verification use the same seed and case count. The harness prints a single JSON object with numeric `seed` and `completed` (the number of matching cases). A full pass exits zero. On the first difference it adds a nonempty `detail` string and exits one. The zero-based failing case index equals `completed`. Replaying the same harness with the recorded seed reproduces that input. Unexpected errors, partial passes and timeouts invalidate the evaluation. Each invocation is recorded in `fuzz.jsonl` and shown in the run timeline.

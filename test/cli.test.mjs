@@ -362,3 +362,22 @@ for (const [mode, verdict] of [
     assert.deepEqual(result.record.trials, []);
   });
 }
+
+test("a fuzz mismatch prevents candidate promotion and keeps a replayable case index", async context => {
+  const harness = `
+    const source = require("node:fs").readFileSync("src/items.ts", "utf8");
+    const [seed, cases] = process.argv.slice(1).map(Number);
+    const mismatch = source.split("await delay(75);").length !== 3;
+    console.log(JSON.stringify({ seed, completed: mismatch ? 7 : cases, detail: mismatch ? "output differs" : undefined }));
+    process.exitCode = mismatch ? 1 : 0;
+  `;
+  const result = await (await setup(context, {
+    maxCandidates: 1, releaseMode: "healthy",
+    fuzz: { command: [process.execPath, "-e", harness, "{seed}", "{cases}"], seed: 42, cases: 16 },
+  })).run();
+  assert.equal(result.record.trials[0].state, "rejected");
+  assert.match(result.record.trials[0].reason, /seed 42, case 7/);
+  assert.deepEqual(result.staging, seed);
+  const records = (await readFile(join(result.output, "fuzz.jsonl"), "utf8")).trim().split("\n").map(line => JSON.parse(line));
+  assert.deepEqual(records.map(r => [r.stage, r.status, r.completed]), [["baseline","passed",16], ["candidate","mismatch",7]]);
+});

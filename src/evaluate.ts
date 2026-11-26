@@ -1,5 +1,6 @@
 import { appendFile } from "node:fs/promises";
 import { join } from "node:path";
+import { judgeFuzz } from "./fuzz.js";
 import { measurement } from "./config.js";
 import type { Measurement, Settings } from "./config.js";
 import { passedProperties, type FrozenProperties } from "./properties.js";
@@ -43,7 +44,7 @@ export class Evaluation {
     return result;
   }
 
-  async check(artifact: Artifact, budget: Deadline) {
+  async check(artifact: Artifact, budget: Deadline, stage: "baseline" | "candidate" | "final") {
     for (const task of this.config.checks) {
       const result = await this.runTask({ ...task, artifact, budget });
       if (result.stopped || result.signal) throw new Error(`${task.name}: ${result.stopped ?? result.signal}`);
@@ -53,6 +54,20 @@ export class Evaluation {
       const result = await this.runTask({ name: "frozen-properties", command: this.properties.command, artifact, budget });
       if (result.stopped || result.signal) throw new Error("Generated property runner interrupted");
       if (!passedProperties(this.properties, result)) return { kind: "rejected", reason: "generated property check failed" };
+    }
+    if (this.config.fuzz) {
+      const { command, seed, cases } = this.config.fuzz;
+      const args = command.map(arg => arg === "{seed}" ? String(seed) : arg === "{cases}" ? String(cases) : arg) as [string, ...string[]];
+      let outcome;
+      try {
+        const result = await this.runTask({ name: "differential-fuzz", command: args, artifact, budget });
+        outcome = judgeFuzz(result, seed, cases);
+      } catch (error) {
+        outcome = { status: "error" as const, reason: String(error) };
+      }
+      await appendFile(join(this.output, "fuzz.jsonl"), JSON.stringify({ stage, commit: artifact.commit, seed, cases, ...outcome }) + "\n");
+      if (outcome.status === "error") throw new Error(outcome.reason);
+      if (outcome.status === "mismatch") return { kind: "rejected", reason: `fuzz mismatch at seed ${seed}, case ${outcome.completed}: ${outcome.detail}` };
     }
     return { kind: "passed" };
   }
