@@ -1,0 +1,110 @@
+import { appendFile } from "node:fs/promises";
+import { join } from "node:path";
+import { measurement } from "./config.js";
+import type { Measurement, Settings } from "./config.js";
+import { writeJson } from "./json.js";
+import { execute, requireSuccess } from "./process.js";
+import { withSnapshot } from "./repository.js";
+import type { Artifact } from "./repository.js";
+
+const median = (samples: number[]) => {
+  const sorted = [...samples].sort((a, b) => a - b);
+  const low = sorted[Math.floor((sorted.length - 1) / 2)];
+  const high = sorted[Math.floor(sorted.length / 2)];
+  if (low === undefined || high === undefined) throw new Error("No measurements");
+  return low + (high - low) / 2;
+};
+
+export const primaryMedian = (samples: Measurement[]) => median(samples.map(({ primary }) => primary));
+const change = (before: Measurement, after: Measurement) => (1 - after.primary / before.primary) * 100;
+
+export type Deadline = { remaining: () => number };
+export const deadline = (ms: number): Deadline => {
+  const expires = performance.now() + ms;
+  return { remaining: () => Math.max(0, Math.floor(expires - performance.now())) };
+};
+
+export class Evaluation {
+  constructor(private config: Settings, private temp: string, private output: string) {}
+
+  async runTask({ name, command, artifact, budget }: {
+    name: string;
+    command: [string, ...string[]];
+    artifact: Artifact;
+    budget: Deadline;
+  }) {
+    return withSnapshot(this.temp, artifact, async (cwd) => {
+      const result = await execute({ command, cwd, timeoutMs: Math.min(budget.remaining(), this.config.commandTimeoutMs) });
+      const entry = { name, commit: artifact.commit, ...result, stdout: result.stdout.toString("utf8") };
+      await appendFile(join(this.output, "commands.jsonl"), JSON.stringify(entry) + "\n");
+      return result;
+    });
+  }
+
+  async check(artifact: Artifact, budget: Deadline) {
+    for (const task of this.config.checks) {
+      const result = await this.runTask({ ...task, artifact, budget });
+      if (result.stopped || result.signal) throw new Error(`${task.name}: ${result.stopped ?? result.signal}`);
+      if (result.code !== 0) return { kind: "rejected", reason: `required check failed: ${task.name}` };
+    }
+    return { kind: "passed" };
+  }
+
+  private async sample(artifact: Artifact, budget: Deadline) {
+    const result = await this.runTask({ name: "measure", command: this.config.measure, artifact, budget });
+    const raw: unknown = JSON.parse(requireSuccess(result, "measure"));
+    const sample = measurement.parse(raw);
+    for (const name of Object.keys(this.config.secondaryMax)) {
+      if (!Object.hasOwn(sample.secondary, name)) throw new Error(`Required secondary metric missing: ${name}`);
+    }
+    return sample;
+  }
+
+  secondaryFailure(samples: Measurement[]) {
+    for (const [name, limit] of Object.entries(this.config.secondaryMax)) {
+      if (samples.some(({ secondary }) => (secondary[name] ?? Infinity) > limit)) return `secondary limit exceeded: ${name}`;
+    }
+  }
+
+  async paired(reference: Artifact, candidate: Artifact, budget: Deadline) {
+    const before: Measurement[] = [];
+    const after: Measurement[] = [];
+    const changes: number[] = [];
+    for (let index = 0; index < this.config.samples; index += 1) {
+      const referenceFirst = index % 2 === 0;
+      const first = await this.sample(referenceFirst ? reference : candidate, budget);
+      const second = await this.sample(referenceFirst ? candidate : reference, budget);
+      const baseline = referenceFirst ? first : second;
+      const trial = referenceFirst ? second : first;
+      before.push(baseline);
+      after.push(trial);
+      changes.push(change(baseline, trial));
+    }
+    return {
+      reference: reference.commit,
+      candidate: candidate.commit,
+      before,
+      after,
+      primary: primaryMedian(after),
+      improvementPercent: median(changes),
+      noisePercent: Math.max(...changes.map(Math.abs)),
+    };
+  }
+
+  async diagnose(artifact: Artifact, budget: Deadline) {
+    const observations: { name: string; result: string }[] = [];
+    for (const task of this.config.diagnostics) {
+      try {
+        const result = await this.runTask({ ...task, artifact, budget });
+        observations.push({ name: task.name, result: requireSuccess(result, task.name).slice(0, 16_000) });
+      } catch (error) {
+        observations.push({ name: task.name, result: String(error) });
+      }
+    }
+    return observations;
+  }
+
+  async save(evidence: object) {
+    await writeJson(join(this.output, "evaluation.json"), evidence);
+  }
+}

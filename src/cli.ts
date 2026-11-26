@@ -1,0 +1,273 @@
+#!/usr/bin/env node
+import { createHash, randomUUID } from "node:crypto";
+import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
+import { homedir, tmpdir } from "node:os";
+import { dirname, join, resolve } from "node:path";
+import { parseArgs } from "node:util";
+import { z } from "zod";
+import { proposal, settings } from "./config.js";
+import type { Settings } from "./config.js";
+import { deadline, Evaluation } from "./evaluate.js";
+import { writeJson } from "./json.js";
+import { cancelCommands, execute, processEnv, requireSuccess } from "./process.js";
+import { publish } from "./release.js";
+import { editCandidate, git, gitOutput, isWithin, snapshot, withSnapshot } from "./repository.js";
+import type { Artifact } from "./repository.js";
+
+const usage = "Usage: tsumeru run --repo <path> --config <file> [--goal <text>] [--target <number>] [--out <directory>]";
+const defaultGoal = "Reduce the configured performance metric while preserving application behavior.";
+let interrupted = false;
+for (const signal of ["SIGINT", "SIGTERM"] as const) {
+  process.once(signal, () => {
+    interrupted = true;
+    cancelCommands();
+  });
+}
+
+function assertRunning() {
+  if (interrupted) throw new Error("interrupted");
+}
+
+async function propose({ config, cwd, temp, prompt, timeoutMs }: {
+  config: Settings;
+  cwd: string;
+  temp: string;
+  prompt: string;
+  timeoutMs: number;
+}) {
+  if (config.proposer.kind === "command") {
+    const result = await execute({ command: config.proposer.command, cwd, timeoutMs, input: prompt });
+    return proposal.parse(JSON.parse(requireSuccess(result, "proposer")));
+  }
+  const schemaPath = join(temp, "proposal-schema.json");
+  const responsePath = join(temp, "proposal-response.json");
+  await writeJson(schemaPath, z.toJSONSchema(proposal));
+  await rm(responsePath, { force: true });
+  const model = config.proposer.model ? ["--model", config.proposer.model] : [];
+  const env = { ...processEnv };
+  for (const key of ["HOME", "USER", "LOGNAME", "CODEX_HOME", "OPENAI_API_KEY"]) env[key] = process.env[key];
+  const result = await execute({
+    command: ["codex", "--ask-for-approval", "never", "exec", "--ignore-user-config", "--ignore-rules",
+      "--ephemeral", "--sandbox", "read-only", "--skip-git-repo-check", "--color", "never",
+      "--output-schema", schemaPath, "--output-last-message", responsePath, ...model, "-"],
+    cwd, env, timeoutMs, input: prompt,
+  });
+  requireSuccess(result, "Codex");
+  return proposal.parse(JSON.parse(await readFile(responsePath, "utf8")));
+}
+
+async function run({ repo, config, configDir, output, runId, goal }: {
+  repo: string;
+  config: Settings;
+  configDir: string;
+  output: string;
+  runId: string;
+  goal: string;
+}) {
+  const temp = await mkdtemp(join(await realpath(tmpdir()), "tsumeru-"));
+  const work = join(temp, "repository");
+  const evaluator = new Evaluation(config, temp, output);
+  let base: Artifact | undefined;
+  let best: Artifact | undefined;
+  let repositoryInfo: unknown;
+  let prepared = false;
+  let verified: Artifact | undefined;
+  let stopReason = "candidate limit reached";
+  const trials: { state: string; reason?: string }[] = [];
+  const seenEdits = new Set<string>();
+  const comparisons: object[] = [];
+  const budget = deadline(config.explorationTimeoutMs);
+  const save = async (state: string, reason?: string) => {
+    if (base && best) {
+      await writeFile(join(output, "best.patch"), await gitOutput(work, "diff", "--binary", base.commit, best.commit));
+    }
+    await evaluator.save({ comparisons });
+    await writeJson(join(output, "run.json"), {
+      runId, state, reason, goal, scenario: config.scenario, metric: config.metric, target: config.target,
+      policy: {
+        allowedFiles: config.allowedFiles, samples: config.samples, secondaryMax: config.secondaryMax,
+        minImprovementPercent: config.minImprovementPercent, maxCandidates: config.maxCandidates,
+        explorationTimeoutMs: config.explorationTimeoutMs, finalTimeoutMs: config.finalTimeoutMs,
+      },
+      repositoryInfo, base, best, trials, explorationMsRemaining: budget.remaining(),
+      environment: { node: process.version, platform: process.platform, arch: process.arch },
+    });
+    return { state, reason, output };
+  };
+  try {
+    await save("discovering");
+    const commit = await git(repo, "rev-parse", "HEAD");
+    const localChanges = await git(repo, "status", "--porcelain");
+    await git(temp, "clone", "--local", "--no-hardlinks", "--no-checkout", "--", repo, work);
+    const files = (await git(work, "ls-tree", "-r", "--name-only", commit)).split("\n");
+    const manifest = files.includes("package.json") ? z.object({ scripts: z.record(z.string(), z.string()).default({}) }).parse(
+      JSON.parse(await gitOutput(work, "show", commit + ":package.json")),
+    ) : undefined;
+    repositoryInfo = {
+      commit, localChanges, scripts: Object.keys(manifest?.scripts ?? {}),
+      manifests: files.filter((file) => /(?:^|\/)package\.json$/.test(file)),
+      lockfiles: files.filter((file) => /(?:^|\/)(?:bun\.lockb?|package-lock\.json|pnpm-lock\.yaml|yarn\.lock)$/.test(file)),
+      ci: files.filter((file) => file.startsWith(".github/workflows/")),
+    };
+    if (!manifest || !files.some((file) => /\.[cm]?tsx?$/.test(file))) {
+      return await save("insufficient-verification", "Expected a root package.json and tracked TypeScript source");
+    }
+    if (config.allowedFiles.some((file) => !files.includes(file))) {
+      return await save("insufficient-verification", "Allowed files must be tracked at the starting commit");
+    }
+
+    base = best = await snapshot(work, commit, join(output, "base.tar"));
+    await save("verifying-baseline");
+    const initialChecks = await evaluator.check(base, budget);
+    if (initialChecks.kind !== "passed") return await save("insufficient-verification", initialChecks.reason);
+    const initial = await evaluator.paired(base, base, budget);
+    comparisons.push({ stage: "baseline", ...initial });
+    const initialIssue = evaluator.secondaryFailure([...initial.before, ...initial.after]);
+    if (initialIssue) return await save("insufficient-verification", initialIssue);
+    if (initial.primary <= config.target && initial.before.every(({ primary }) => primary <= config.target)) {
+      return await save("already-at-target");
+    }
+    prepared = true;
+
+    for (let number = 1; number <= config.maxCandidates && budget.remaining() > 0; number += 1) {
+      assertRunning();
+      const parent: Artifact = best;
+      await save("exploring");
+      const diagnostics = await evaluator.diagnose(parent, budget);
+      const prompt = JSON.stringify({
+        instruction: "Inspect this source snapshot. Propose one evidence-based performance hypothesis and complete replacement contents for existing allowed files only. Do not change behavior, benchmarks, or test expectations. If no distinct hypothesis is supported, return no edits and explain why.",
+        goal, scenario: config.scenario, metric: config.metric, target: config.target,
+        allowedFiles: config.allowedFiles, parent: parent.commit, diagnostics,
+        detectedScripts: Object.keys(manifest.scripts),
+        previousTrials: trials.slice(-5).map(({ state, reason }) => ({ state, reason })),
+        latestMeasurements: comparisons.at(-1),
+      });
+      let entry: object = { number, parent: parent.commit, diagnostics };
+      try {
+        const candidate = await withSnapshot(temp, parent, (cwd) => propose({
+          config, cwd, temp, prompt, timeoutMs: Math.min(config.commandTimeoutMs, budget.remaining()),
+        }));
+        entry = { ...entry, hypothesis: candidate.hypothesis };
+        if (!candidate.edits.length) {
+          trials.push({ ...entry, state: "no-hypothesis" });
+          stopReason = "distinct hypotheses exhausted";
+          break;
+        }
+        const edits = [...candidate.edits].sort((left, right) => left.path.localeCompare(right.path));
+        const editId = createHash("sha256").update(parent.commit).update(JSON.stringify(edits)).digest("hex");
+        if (seenEdits.has(editId)) {
+          trials.push({ ...entry, state: "rejected", reason: "duplicate edits against the same version" });
+          continue;
+        }
+        seenEdits.add(editId);
+        const applied = await editCandidate(work, parent.commit, candidate.edits, config, candidate.hypothesis);
+        if (applied.kind !== "candidate" || !applied.commit) {
+          trials.push({ ...entry, state: "rejected", reason: applied.reason });
+          continue;
+        }
+        const changed = await git(work, "diff", "--name-only", base.commit, applied.commit);
+        const artifact = await snapshot(work, applied.commit, join(output, `candidate-${number}.tar`));
+        entry = { ...entry, artifact, changedFiles: changed.split("\n") };
+        const checks = await evaluator.check(artifact, budget);
+        if (checks.kind !== "passed") {
+          trials.push({ ...entry, state: "rejected", reason: checks.reason });
+          continue;
+        }
+        const pair = await evaluator.paired(parent, artifact, budget);
+        comparisons.push({ stage: "candidate", number, ...pair });
+        const reason = evaluator.secondaryFailure([...pair.before, ...pair.after])
+          ?? (pair.improvementPercent <= Math.max(initial.noisePercent, config.minImprovementPercent) ? "improvement below noise or minimum" : undefined);
+        if (reason) {
+          trials.push({ ...entry, state: "rejected", reason });
+          continue;
+        }
+        if (pair.primary > config.target) {
+          best = artifact;
+          trials.push({ ...entry, state: "promoted" });
+          continue;
+        }
+
+        await save("final-verification");
+        const finalBudget = deadline(config.finalTimeoutMs);
+        const finalChecks = await evaluator.check(artifact, finalBudget);
+        if (finalChecks.kind !== "passed") {
+          trials.push({ ...entry, state: "rejected", reason: finalChecks.reason });
+          continue;
+        }
+        const final = await evaluator.paired(base, artifact, finalBudget);
+        comparisons.push({ stage: "final", number, ...final });
+        const finalIssue = evaluator.secondaryFailure([...final.before, ...final.after]);
+        if (finalIssue) {
+          trials.push({ ...entry, state: "rejected", reason: finalIssue });
+          continue;
+        }
+        const enough = final.improvementPercent > Math.max(initial.noisePercent, config.minImprovementPercent);
+        best = artifact;
+        if (final.primary > config.target || !enough) {
+          trials.push({ ...entry, state: "promoted", reason: "target or cumulative improvement not confirmed by final measurements" });
+          continue;
+        }
+        trials.push({ ...entry, state: "verified" });
+        verified = artifact;
+        break;
+      } catch (error) {
+        trials.push({ ...entry, state: "evaluation-error", reason: String(error) });
+        if (interrupted) break;
+      } finally {
+        await writeJson(join(output, "attempts.json"), trials);
+      }
+    }
+    if (verified) {
+      await save("verified");
+      assertRunning();
+      if (!config.release) return await save("target-verified", "no release adapter configured");
+      await save("publishing");
+      const outcome = await publish({ config: config.release, artifact: verified, runId, output, cwd: configDir });
+      return await save(outcome);
+    }
+    const reason = interrupted ? "interrupted" : budget.remaining() === 0 ? "exploration deadline reached" : stopReason;
+    if (!interrupted && trials.length && trials.every((trial) => trial.state === "evaluation-error")) {
+      return await save("verification-error", trials.at(-1)?.reason);
+    }
+    return await save(interrupted ? "interrupted" : best.commit === base.commit ? "no-improvement" : "target-not-met", reason);
+  } catch (error) {
+    return await save(interrupted ? "interrupted" : prepared ? "failed" : "insufficient-verification", String(error));
+  } finally {
+    await rm(temp, { recursive: true, force: true });
+  }
+}
+
+async function main() {
+  const { positionals, values } = parseArgs({
+    allowPositionals: true,
+    options: { repo: { type: "string" }, config: { type: "string" }, goal: { type: "string" },
+      target: { type: "string" }, out: { type: "string" }, help: { type: "boolean", short: "h" } },
+  });
+  if (values.help) return process.stdout.write(usage + "\n");
+  if (positionals.length !== 1 || positionals[0] !== "run" || !values.repo || !values.config) throw new Error(usage);
+
+  const working = await realpath(values.repo);
+  const repo = await realpath(await git(working, "rev-parse", "--show-toplevel"));
+  const file = await realpath(values.config);
+  if (isWithin(repo, file)) throw new Error("Use a trusted configuration file outside the target repository");
+  const raw: unknown = JSON.parse(await readFile(file, "utf8"));
+  const config = settings.parse(raw);
+  if (values.target !== undefined) config.target = z.coerce.number().positive().parse(values.target);
+  const outputRoot = resolve(values.out ?? join(homedir(), ".ai", "tsumeru", "runs"));
+  if (isWithin(repo, outputRoot)) throw new Error("Use an output directory outside the target repository");
+  await mkdir(outputRoot, { recursive: true, mode: 0o700 });
+  const outputParent = await realpath(outputRoot);
+  if (isWithin(repo, outputParent)) throw new Error("Use an output directory outside the target repository");
+  const runId = randomUUID();
+  const output = join(outputParent, runId);
+  await mkdir(output, { mode: 0o700 });
+  const result = await run({ repo, config, configDir: dirname(file), output, runId, goal: values.goal ?? defaultGoal });
+  process.stdout.write(JSON.stringify(result) + "\n");
+  const success = ["published", "target-verified", "already-at-target"];
+  if (!success.includes(result.state)) process.exitCode = interrupted ? 130 : 1;
+}
+
+main().catch((error: unknown) => {
+  process.stderr.write(String(error) + "\n");
+  process.exitCode = 1;
+});
