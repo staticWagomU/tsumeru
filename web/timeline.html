@@ -8,6 +8,7 @@
     <link rel="stylesheet" href="style.css" />
     <link rel="stylesheet" href="timeline.css" />
     <script defer src="snapshot.js"></script>
+    <script defer src="profile.js"></script>
     <script defer src="timeline.js"></script>
   </head>
   <body>
@@ -19,24 +20,53 @@
               d="m2 11 19-7 13 5-19 7Zm0 8 6-2.3 7 2.7L34 12v5l-19 7Zm0 8 6-2.4 7 2.7L34 20v5l-19 7Z"
             /></svg
           >tsumeru</a
-        ><a class="back" href="index.html">← 実行概要</a>
+        >
+        <nav aria-label="メインナビゲーション">
+          <a href="index.html">Overview</a
+          ><a href="timeline.html" aria-current="page">Timeline</a>
+        </nav>
+        <span class="workspace"><i></i> Local workspace</span>
       </div>
     </header>
     <main class="wrap trace-page">
-      <div class="trace-intro">
-        <div>
-          <p class="eyebrow">EXECUTION TRACE</p>
-          <h1>改善タイムライン</h1>
+      <div class="crumb">
+        <a href="index.html">Workspace</a><b>/</b><span>Timeline</span><b>/</b
+        ><code id="run-id"></code>
+      </div>
+      <section class="hero instrument" aria-labelledby="trace-heading">
+        <div class="hero-body">
+          <span class="eyebrow"><i></i> 改善タイムライン</span>
+          <h1 id="trace-heading" lang="en">
+            Execution <br />trace<span>.</span>
+          </h1>
+          <p id="run-caption"></p>
         </div>
-        <button class="open-run" id="open-run">実行フォルダーを開く</button
+        <figure class="profile" aria-label="工程別の測定値">
+          <figcaption id="profile-caption"></figcaption>
+          <div id="profile-plot"></div>
+        </figure>
+      </section>
+      <div class="trace-tools">
+        <span class="run-status" id="run-outcome"></span
+        ><button class="open-run" id="open-run">
+          実行フォルダーを開く <span aria-hidden="true">↗</span></button
         ><input hidden type="file" id="folder" webkitdirectory multiple />
       </div>
       <p id="import-status" role="status"></p>
-      <section aria-label="実行記録">
-        <p id="run-caption"></p>
-        <p id="run-outcome"></p>
-        <ol id="changes"></ol>
-      </section>
+      <div class="trace-workbench">
+        <section class="sequence">
+          <div class="section-label">
+            <h2>工程一覧</h2>
+            <span id="event-count"></span>
+          </div>
+          <ol id="changes"></ol>
+        </section>
+        <section
+          class="inspector"
+          aria-labelledby="selected-title"
+          id="inspector"
+        ></section>
+      </div>
     </main>
   </body>
 </html>

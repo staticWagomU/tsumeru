@@ -21,77 +21,198 @@ function median(values) {
 }
 function measurement(before, after, gain, unit) {
   if (!Number.isFinite(after)) return undefined;
-  const values = [before, after]
-    .filter(Number.isFinite)
-    .map((v) => format.format(v) + unit);
-  const delta = Number.isFinite(gain)
-    ? `（${format.format(Math.abs(gain))}% ${gain < 0 ? "悪化" : "改善"}）`
-    : "";
-  return values.join(" → ") + delta;
+  return { before, after, gain, unit };
 }
+
 function diffView(patch, caption) {
   const figure = node("figure", null, "diff");
-  figure.append(node("figcaption", caption));
+  const header = node("figcaption");
+  const controls = node("div", null, "diff-controls");
+  const filter = node("button", "変更行のみ");
+  filter.type = "button";
+  filter.setAttribute("aria-pressed", "false");
+  filter.onclick = () => {
+    const enabled = figure.classList.toggle("filtered");
+    filter.setAttribute("aria-pressed", String(enabled));
+  };
+  const code = node("code");
+  let oldLine,
+    newLine,
+    added = 0,
+    removed = 0;
+  for (const line of patch.replace(/\n$/, "").split("\n")) {
+    const hunk = /^@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@/.exec(line);
+    let style = "meta",
+      oldNumber = "",
+      newNumber = "";
+    if (hunk) {
+      oldLine = Number(hunk[1]);
+      newLine = Number(hunk[2]);
+      style = "hunk";
+    } else if (line.startsWith("diff --git ")) {
+      oldLine = undefined;
+      style = "file";
+    } else if (oldLine !== undefined) {
+      if (line.startsWith("+")) {
+        style = "add";
+        newNumber = newLine++;
+        added++;
+      } else if (line.startsWith("-")) {
+        style = "remove";
+        oldNumber = oldLine++;
+        removed++;
+      } else if (line.startsWith(" ")) {
+        style = "context";
+        oldNumber = oldLine++;
+        newNumber = newLine++;
+      }
+    }
+    const row = node("span", null, "diff-line diff-" + style);
+    const numbers = node("span", null, "gutter");
+    numbers.setAttribute("aria-hidden", "true");
+    numbers.append(node("span", oldNumber), node("span", newNumber));
+    row.append(numbers, node("span", line));
+    code.append(row);
+  }
+  const stats = node("span", null, "patch-counts");
+  stats.append(node("span", "+" + added), node("span", "−" + removed));
+  controls.append(stats);
+  if (added || removed) controls.append(filter);
+  header.append(node("strong", caption), controls);
   const pre = node("pre");
   pre.tabIndex = 0;
   pre.setAttribute("aria-label", "コード差分");
-  const code = node("code");
-  for (const line of patch.replace(/\n$/, "").split("\n")) {
-    let style = "";
-    if (line.startsWith("@@")) style = "diff-hunk";
-    else if (line.startsWith("+") && !line.startsWith("+++ "))
-      style = "diff-add";
-    else if (line.startsWith("-") && !line.startsWith("--- "))
-      style = "diff-remove";
-    code.append(node("span", line + "\n", "diff-line " + style));
-  }
   pre.append(code);
-  figure.append(pre);
+  figure.append(header, pre);
   return figure;
 }
+
+const phaseNames = {
+  BASELINE: "Baseline",
+  CANDIDATE: "Candidate",
+  "FINAL VERIFICATION": "Verification",
+  "RUN RESULT": "Result",
+};
+function phaseName(event) {
+  const name = phaseNames[event.kind];
+  if (event.kind !== "CANDIDATE") return name;
+  return name + " " + event.id.slice("candidate-".length).padStart(2, "0");
+}
+
+function inspect(event) {
+  const inspector = byId("inspector");
+  const head = node("div", null, "inspection-head");
+  head.append(node("span", phaseName(event), "phase-tag"));
+  if (event.commits) head.append(node("span", event.commits, "stage-commit"));
+  const title = node("h2", event.title.replace(/^候補 \d+ · /, ""));
+  title.id = "selected-title";
+  title.setAttribute("aria-live", "polite");
+  inspector.replaceChildren(head, title);
+  const result = event.result;
+  if (result) {
+    const readout = node("div", null, "readout");
+    const values = Number.isFinite(result.before)
+      ? [
+          ["比較元", result.before],
+          ["評価対象", result.after],
+        ]
+      : [["測定値", result.after]];
+    for (const [label, value] of values) {
+      const cell = node("div", null, "readout-cell");
+      cell.append(
+        node("span", label),
+        node("strong", format.format(value)),
+        node("small", result.unit.trim()),
+      );
+      readout.append(cell);
+    }
+    if (Number.isFinite(result.gain)) {
+      const chip = node(
+        "span",
+        format.format(Math.abs(result.gain)) +
+          "% " +
+          (result.gain < 0 ? "悪化" : "改善"),
+        "delta",
+      );
+      chip.classList.toggle("regressed", result.gain < 0);
+      readout.append(chip);
+    }
+    inspector.append(readout);
+  }
+  if (event.reason) inspector.append(node("p", event.reason, "outcome"));
+  if (event.patch)
+    inspector.append(
+      diffView(event.patch, event.fileLabel || "親コミットからの差分"),
+    );
+  else if (event.patchNote)
+    inspector.append(node("p", event.patchNote, "trace-meta"));
+}
+
+let activeReport;
+function selectStage(id) {
+  const events = activeReport.events;
+  const selected =
+    events.find((event) => event.id === id) ??
+    events.find((event) => event.kind === "CANDIDATE") ??
+    events[0];
+  for (const link of byId("changes").querySelectorAll("a")) {
+    if (link.hash.slice(1) === selected.id)
+      link.setAttribute("aria-current", "step");
+    else link.removeAttribute("aria-current");
+  }
+  for (const bar of byId("profile-plot").querySelectorAll("a")) {
+    if (bar.getAttribute("href") === "#" + selected.id)
+      bar.setAttribute("aria-current", "step");
+    else bar.removeAttribute("aria-current");
+  }
+  const rail = byId("changes");
+  if (rail.scrollWidth > rail.clientWidth) {
+    const current = rail.querySelector('[aria-current="step"]');
+    rail.scrollLeft +=
+      current.getBoundingClientRect().left -
+      rail.getBoundingClientRect().left -
+      (rail.clientWidth - current.offsetWidth) / 2;
+  }
+  inspect(selected);
+}
 function render(report, anchor) {
+  activeReport = report;
+  byId("run-id").textContent = report.runId.slice(0, 8);
+  byId("run-id").title = report.runId;
   byId("run-caption").textContent = report.scenario;
-  byId("run-outcome").textContent = [
-    report.runId,
-    report.state,
-    report.metric,
-  ].join(" · ");
+  byId("run-outcome").textContent = report.state;
+  byId("event-count").textContent = report.events.length + " stages";
+  const measured = report.events.filter((e) => e.result);
+  byId("profile-caption").textContent = report.metric;
+  drawStageProfile(
+    byId("profile-plot"),
+    measured.map((e) => ({
+      label: phaseName(e),
+      value: e.result.after,
+      id: e.id,
+    })),
+    measured[0]?.result.unit.trim() ?? "",
+  );
   const list = byId("changes");
   list.replaceChildren();
-  const selected =
-    report.events.find((e) => e.id === anchor) ??
-    report.events.find((e) => e.kind === "CANDIDATE") ??
-    report.events[0];
   for (const event of report.events) {
     const item = node("li");
-    const details = node("details");
-    details.id = event.id;
-    details.open = event === selected;
-    const summary = node("summary");
-    const toggle = node("span", "+", "toggle");
-    toggle.setAttribute("aria-hidden", "true");
-    summary.append(
-      node("span", event.kind, "stage-kicker"),
-      node("strong", event.title, "stage-title"),
-      toggle,
-    );
-    const body = node("div", null, "stage-body");
-    if (event.result) body.append(node("p", event.result, "reading"));
-    if (event.reason) body.append(node("p", event.reason, "outcome"));
-    if (event.commits) body.append(node("p", event.commits, "stage-commit"));
-    if (event.patch)
-      body.append(
-        diffView(event.patch, event.fileLabel || "親コミットからの差分"),
+    const link = node("a");
+    link.href = "#" + event.id;
+    link.setAttribute("aria-controls", "inspector");
+    link.append(node("span", phaseName(event), "rail-name"));
+    const metric = event.result;
+    if (metric)
+      link.append(
+        node("span", format.format(metric.after) + metric.unit, "rail-value"),
       );
-    else if (event.patchNote)
-      body.append(node("p", event.patchNote, "trace-meta"));
-    details.append(summary, body);
-    item.append(details);
+    link.append(node("small", event.title.replace(/^候補 \d+ · /, "")));
+    item.append(link);
     list.append(item);
   }
-  if (anchor && selected?.id === anchor)
-    document.getElementById(anchor).scrollIntoView();
+  selectStage(anchor);
 }
+addEventListener("hashchange", () => selectStage(location.hash.slice(1)));
 function demo() {
   const [base, first, second, final] = snapshot.stages;
   const checks =
@@ -237,6 +358,8 @@ folder.onchange = async () => {
         patches.set(file.name, await file.text());
     }
     const events = eventsFromRun(run, evaluation, patches);
+    if (location.hash)
+      history.replaceState(null, "", location.pathname + location.search);
     render({ ...run, events });
     byId("import-status").textContent = "";
   } catch (error) {

@@ -91,38 +91,16 @@ for (const id of ["median", "samples"]) {
 }
 new ResizeObserver(drawPlot).observe(el("plot"));
 
-// A static wireframe landscape, independent from the measured series below it.
-function drawTerrain() {
-  const canvas = el("terrain");
-  const { width: w, height: h } = canvas.getBoundingClientRect();
-  const scale = Math.min(devicePixelRatio || 1, 2);
-  canvas.width = Math.round(w * scale);
-  canvas.height = Math.round(h * scale);
-  const ctx = canvas.getContext("2d");
-  ctx.scale(scale, scale);
-  for (let row = 0; row < 56; row++) {
-    const z = row / 55;
-    ctx.beginPath();
-    for (let col = 0; col <= 180; col++) {
-      const x = col / 180;
-      const peak = (xc, zc, wx, wz) =>
-        Math.exp(-(((x - xc) / wx) ** 2 + ((z - zc) / wz) ** 2));
-      const shape =
-        0.84 * peak(0.55, 0.38, 0.19, 0.32) +
-        0.51 * peak(0.82, 0.52, 0.13, 0.29) +
-        0.32 * peak(0.25, 0.64, 0.18, 0.28);
-      const ripple =
-        0.029 * Math.sin(x * 36 + z * 14) * Math.cos(z * 10 - x * 6);
-      const py = h * (0.5 + z * 0.56 - shape * 0.52 + ripple);
-      if (col === 0) ctx.moveTo(0, py);
-      else ctx.lineTo(x * w, py);
-    }
-    ctx.strokeStyle = `rgba(187,243,129,${0.22 + 0.54 * Math.sin(z * Math.PI)})`;
-    ctx.lineWidth = 0.8;
-    ctx.stroke();
-  }
-}
-new ResizeObserver(drawTerrain).observe(el("terrain"));
+drawStageProfile(
+  el("profile-plot"),
+  stages.map((stage, i) => ({
+    label: stage.name,
+    value: stage.median,
+    id: ["baseline", "candidate-1", "candidate-2", "final-2"][i],
+  })),
+  "ms",
+  "timeline.html",
+);
 function selectSection() {
   const hash = location.hash || "#overview";
   for (const link of document.querySelectorAll("nav a")) {

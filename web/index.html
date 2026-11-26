@@ -7,6 +7,7 @@
     <title>tsumeru — Run overview</title>
     <link rel="stylesheet" href="style.css" />
     <script defer src="snapshot.js"></script>
+    <script defer src="profile.js"></script>
     <script defer src="app.js"></script>
   </head>
   <body id="overview">
@@ -20,7 +21,7 @@
           >tsumeru</a
         >
         <nav aria-label="メインナビゲーション">
-          <a href="#overview">Overview</a
+          <a href="#overview">Overview</a><a href="timeline.html">Timeline</a
           ><a href="#measurements">Measurements</a
           ><a href="#environment">Environment</a>
         </nav>
@@ -32,17 +33,20 @@
         <span>Workspace</span><b>/</b><span>Browser fixture</span><b>/</b
         ><code id="run-short"></code>
       </div>
-      <section class="hero" aria-labelledby="headline">
-        <canvas id="terrain" aria-hidden="true"></canvas>
+      <section class="hero instrument" aria-labelledby="headline">
         <div class="hero-body">
           <span class="eyebrow"><i></i> PERFORMANCE FACTORY</span>
-          <h1 id="headline">Run overview<span>.</span></h1>
+          <h1 id="headline">Run <br />overview<span>.</span></h1>
           <p>リスト表示までの応答時間を、目標値まで短縮する。</p>
           <div class="herometa">
             <span class="pill"><b>✓</b> 目標達成</span
             ><span class="run-type">Browser fixture <b>·</b> Colima VM</span>
           </div>
         </div>
+        <figure class="profile" aria-label="工程別の応答時間">
+          <figcaption>クリックから描画まで <span>ms</span></figcaption>
+          <div id="profile-plot"></div>
+        </figure>
       </section>
       <div class="metric-grid" id="metrics"></div>
       <div class="panels">
@@ -76,7 +80,9 @@
             <span class="count">4 stages</span>
           </div>
           <ol id="timeline"></ol>
-          <a class="trace-link" href="timeline.html">改善タイムラインを開く <span aria-hidden="true">→</span></a>
+          <a class="trace-link" href="timeline.html"
+            >改善タイムラインを開く <span aria-hidden="true">→</span></a
+          >
         </section>
       </div>
       <section class="panel env" id="environment">
