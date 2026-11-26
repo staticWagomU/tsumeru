@@ -4,6 +4,8 @@ An autonomous software factory that tunes TypeScript apps to a measurable perfor
 
 **Status:** Design stage. The CLI and automated deployment flow are planned.
 
+[Design document (Japanese)](docs/design.md)
+
 ## How it will work
 
 1. Point tsumeru at an existing TypeScript repository and give it a performance goal, such as reducing API p95 latency from 400 ms to 300 ms at the same request arrival rate.
