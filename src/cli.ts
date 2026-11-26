@@ -13,6 +13,7 @@ import { cancelCommands, execute, processEnv, requireSuccess } from "./process.j
 import { publish, recoverRelease } from "./release.js";
 import { editCandidate, git, gitOutput, isWithin, snapshot, withSnapshot } from "./repository.js";
 import type { Artifact } from "./repository.js";
+import { EvaluationVMs } from "./vm.js";
 
 const usage = [
   "Usage: tsumeru run --repo <path> --config <file> [--goal <text>] [--target <number>] [--out <directory>]",
@@ -81,7 +82,7 @@ async function run({ repo, config, configFile, output, runId, goal }: {
 }) {
   const temp = await mkdtemp(join(await realpath(tmpdir()), "tsumeru-"));
   const work = join(temp, "repository");
-  const evaluator = new Evaluation(config, temp, output);
+  const vms = new EvaluationVMs(config.runner, temp, output);
   let base: Artifact | undefined;
   let best: Artifact | undefined;
   let repositoryInfo: unknown;
@@ -91,12 +92,12 @@ async function run({ repo, config, configFile, output, runId, goal }: {
   const trials: Attempt[] = [];
   const seenEdits = new Set<string>();
   const comparisons: object[] = [];
-  const budget = deadline(config.explorationTimeoutMs);
+  let budget = deadline(config.explorationTimeoutMs);
   const save = async (state: string, reason?: string) => {
     if (base && best) {
       await writeFile(join(output, "best.patch"), await gitOutput(work, "diff", "--binary", base.commit, best.commit));
     }
-    await evaluator.save({ comparisons });
+    await writeJson(join(output, "evaluation.json"), { comparisons });
     await writeJson(join(output, "run.json"), {
       runId, state, reason, goal, scenario: config.scenario, metric: config.metric, target: config.target,
       policy: {
@@ -133,6 +134,10 @@ async function run({ repo, config, configFile, output, runId, goal }: {
 
     base = best = await snapshot(work, commit, join(output, "base.tar"));
     await save("verifying-baseline");
+    const runner = await vms.start("exploration");
+    if (config.runner.kind === "colima") budget = deadline(config.explorationTimeoutMs);
+    assertRunning();
+    const evaluator = new Evaluation(config, temp, output, runner);
     const initialChecks = await evaluator.check(base, budget);
     if (initialChecks.kind !== "passed") return await save("insufficient-verification", initialChecks.reason);
     const initial = await evaluator.paired(base, base, budget);
@@ -208,13 +213,23 @@ async function run({ repo, config, configFile, output, runId, goal }: {
         }
 
         await save("final-verification");
-        const finalBudget = deadline(config.finalTimeoutMs);
-        const finalChecks = await evaluator.check(artifact, finalBudget);
-        if (finalChecks.kind !== "passed") {
-          trials.push({ ...entry, state: "rejected", reason: finalChecks.reason });
+        const initialArtifact = base;
+        const explorationRemaining = budget.remaining();
+        const checked = await vms.withFinal(async (finalRunner) => {
+          assertRunning();
+          const finalBudget = deadline(config.finalTimeoutMs);
+          const finalEvaluator = new Evaluation(config, temp, output, finalRunner);
+          const finalChecks = await finalEvaluator.check(artifact, finalBudget);
+          if (finalChecks.kind !== "passed") return { kind: "rejected", reason: finalChecks.reason } as const;
+          return { kind: "measured", comparison: await finalEvaluator.paired(initialArtifact, artifact, finalBudget) } as const;
+        }).finally(() => {
+          if (config.runner.kind === "colima") budget = deadline(explorationRemaining);
+        });
+        if (checked.kind === "rejected") {
+          trials.push({ ...entry, state: "rejected", reason: checked.reason });
           continue;
         }
-        const final = await evaluator.paired(base, artifact, finalBudget);
+        const final = checked.comparison;
         comparisons.push({ stage: "final", number, ...final });
         const finalIssue = evaluator.secondaryFailure([...final.before, ...final.after]);
         if (finalIssue) {
@@ -238,6 +253,7 @@ async function run({ repo, config, configFile, output, runId, goal }: {
         await writeJson(join(output, "attempts.json"), trials);
       }
     }
+    await vms.close("exploration");
     if (verified) {
       await save("verified");
       assertRunning();
@@ -254,6 +270,7 @@ async function run({ repo, config, configFile, output, runId, goal }: {
   } catch (error) {
     return await save(interrupted ? "interrupted" : prepared ? "failed" : "insufficient-verification", String(error));
   } finally {
+    await vms.close("exploration");
     await rm(temp, { recursive: true, force: true });
   }
 }

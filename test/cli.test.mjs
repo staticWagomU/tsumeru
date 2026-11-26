@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
-import { mkdir, mkdtemp, readFile, readdir, realpath, rm, writeFile } from "node:fs/promises";
+import { copyFile, mkdir, mkdtemp, readFile, readdir, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
@@ -12,7 +12,7 @@ const fixture = (name) => fileURLToPath(new URL(`./fixtures/${name}.mjs`, import
 const readJSON = async (path) => JSON.parse(await readFile(path, "utf8"));
 const seed = { id: "seed", sha256: "0".repeat(64) };
 
-async function setup(context, { mode = "improve", releaseMode, container, ...overrides } = {}) {
+async function setup(context, { mode = "improve", releaseMode, container, browser = false, ...overrides } = {}) {
   const root = await mkdtemp(join(await realpath(tmpdir()), "tsumeru-test-"));
   context.after(() => rm(root, { recursive: true, force: true }));
   const repo = join(root, "repo");
@@ -20,7 +20,8 @@ async function setup(context, { mode = "improve", releaseMode, container, ...ove
   await mkdir(join(repo, "src"), { recursive: true });
   await writeFile(join(repo, "package.json"), JSON.stringify({ name: "fixture", type: "module" }));
   await writeFile(join(repo, "src", "items.ts"), [
-    'import { setTimeout as delay } from "node:timers/promises";',
+    browser ? "const delay = (ms: number) => new Promise<void>((done) => setTimeout(done, ms));"
+      : 'import { setTimeout as delay } from "node:timers/promises";',
     "export async function listItems(): Promise<string[]> {",
     "  await delay(75);",
     "  await delay(75);",
@@ -57,11 +58,21 @@ async function setup(context, { mode = "improve", releaseMode, container, ...ove
       measure: ["node", "/harness/http.mjs", "measure"],
       explorationTimeoutMs: 85_000, commandTimeoutMs: 10_000, finalTimeoutMs: 20_000,
     } : {}),
+    ...(browser ? {
+      scenario: "Click Load items and render the list",
+      metric: "click to rendered list in milliseconds",
+      target: 65,
+      checks: [{ name: "rendered-items", command: ["node", "/harness/browser.mjs", "check"] }],
+      measure: ["node", "/harness/browser.mjs", "measure"],
+      secondaryMax: {}, minImprovementPercent: 10,
+      explorationTimeoutMs: 120_000, commandTimeoutMs: 20_000, finalTimeoutMs: 60_000,
+    } : {}),
     ...overrides,
   }));
   const runs = join(root, "runs");
   const invoke = (...args) => spawnSync(node, [cli, ...args], {
-    encoding: "utf8", timeout: 120_000, env: { ...process.env, TMPDIR: root, TSUMERU_HOST_CANARY: "host-only" },
+    encoding: "utf8", timeout: browser ? 660_000 : 120_000,
+    env: { ...process.env, TMPDIR: root, TSUMERU_HOST_CANARY: "host-only" },
   });
   const start = () => invoke("run", "--repo", repo, "--config", config, "--out", runs);
   return {
@@ -239,4 +250,37 @@ test("evaluates candidates in Docker without host files, credentials or network"
   assert.equal(result.record.environment.runner.image, dockerImage);
   const commands = await readFile(join(result.output, "commands.jsonl"), "utf8");
   assert.ok(commands.split("\n").filter(Boolean).map((line) => JSON.parse(line)).some(({ name, code }) => name === "isolation" && code === 0));
+});
+
+const vmImage = process.env.TSUMERU_TEST_VM_IMAGE;
+const vmArchive = process.env.TSUMERU_TEST_VM_ARCHIVE;
+test("checks a real Chromium interaction on fresh exploration and final VMs", { skip: !(vmImage && vmArchive) }, async (context) => {
+  const originalContext = execFileSync("docker", ["context", "show"], { encoding: "utf8" });
+  const result = await (await setup(context, {
+    browser: true,
+    runner: { kind: "colima", image: vmImage, imageArchive: vmArchive },
+  })).run();
+  const leases = await readJSON(join(result.output, "vm.json"));
+  const evidenceDir = process.env.TSUMERU_TEST_VM_EVIDENCE;
+  if (evidenceDir) {
+    await mkdir(evidenceDir, { recursive: true });
+    for (const file of ["vm.json", "run.json", "evaluation.json", "commands.jsonl"]) {
+      await copyFile(join(result.output, file), join(evidenceDir, file));
+    }
+  }
+  assert.equal(result.state, "target-verified", JSON.stringify({ record: result.record, leases }));
+  assert.deepEqual(result.record.trials.map(({ state }) => state), ["promoted", "verified"]);
+  assert.deepEqual(leases.map(({ phase, state }) => ({ phase, state })), [
+    { phase: "exploration", state: "disposed" }, { phase: "final", state: "disposed" },
+  ]);
+  const profiles = execFileSync("colima", ["list", "--json"], { encoding: "utf8" }).trim().split("\n").filter(Boolean)
+    .map((line) => JSON.parse(line).name);
+  assert.equal(new Set(leases.map(({ profile }) => profile)).size, 2);
+  assert.equal(execFileSync("docker", ["context", "show"], { encoding: "utf8" }), originalContext);
+  assert.ok(leases.every(({ profile, bootMs, imageLoadMs }) => !profiles.includes(profile) && bootMs > 0 && imageLoadMs > 0));
+  const first = result.evidence.comparisons[0];
+  const final = result.evidence.comparisons.at(-1);
+  assert.equal(final.reference, result.record.base.commit);
+  assert.ok(first.after[0].timingsMs.browserAndServerSetup > 0);
+  context.diagnostic(JSON.stringify({ baselineMs: first.primary, finalMs: final.primary, leases }));
 });

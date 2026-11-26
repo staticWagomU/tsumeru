@@ -2,10 +2,10 @@ import { appendFile } from "node:fs/promises";
 import { join } from "node:path";
 import { measurement } from "./config.js";
 import type { Measurement, Settings } from "./config.js";
-import { writeJson } from "./json.js";
 import { requireSuccess } from "./process.js";
 import type { Artifact } from "./repository.js";
 import { runEvaluation } from "./runner.js";
+import type { RuntimeRunner } from "./runner.js";
 
 const median = (samples: number[]) => {
   const sorted = [...samples].sort((a, b) => a - b);
@@ -25,7 +25,7 @@ export const deadline = (ms: number): Deadline => {
 };
 
 export class Evaluation {
-  constructor(private config: Settings, private temp: string, private output: string) {}
+  constructor(private config: Settings, private temp: string, private output: string, private runner: RuntimeRunner) {}
 
   async runTask({ name, command, artifact, budget }: {
     name: string;
@@ -34,7 +34,7 @@ export class Evaluation {
     budget: Deadline;
   }) {
     const result = await runEvaluation({
-      runner: this.config.runner, temp: this.temp, artifact, command,
+      runner: this.runner, temp: this.temp, artifact, command,
       timeoutMs: Math.min(budget.remaining(), this.config.commandTimeoutMs),
     });
     const entry = { name, commit: artifact.commit, ...result, stdout: result.stdout.toString("utf8") };
@@ -103,9 +103,5 @@ export class Evaluation {
       }
     }
     return observations;
-  }
-
-  async save(evidence: object) {
-    await writeJson(join(this.output, "evaluation.json"), evidence);
   }
 }

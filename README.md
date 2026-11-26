@@ -65,6 +65,23 @@ Build the image with the project's offline dependencies, evaluation scripts, and
 
 Each command runs in a fresh non-root container with external networking disabled, a read-only root filesystem, and limited CPU, memory, and processes. tsumeru streams the snapshot into a disposable workspace without mounting host paths or forwarding host credentials. If Docker is unavailable, the run stops at baseline verification. The proposer and release adapter still use their own execution environments.
 
+### Disposable VMs on Apple silicon
+
+Install Colima and the Docker CLI. Prepare the native evaluation image once and save it with `docker save -o /path/to/evaluation.tar <image>`. Set the runner to:
+
+```json
+{
+  "kind": "colima",
+  "image": "sha256:<full local image ID>",
+  "imageArchive": "/path/to/evaluation.tar",
+  "startupTimeoutMs": 240000
+}
+```
+
+tsumeru boots one Colima VM for the search and a new VM with the same resources and image for final verification. It uses the original and candidate snapshots on each VM, one command at a time in separate offline containers. The VMs do not mount host directories or change the active Docker context. VM boot and image loading have their own time budget and are logged in `vm.json`. Measurement scripts can add a `timingsMs` object for build and test setup times alongside the primary application metric.
+
+The CLI disposes of its generated profiles on normal exit and during handled cancellation. After a hard kill, check `vm.json` for the exact generated profile and dispose of that profile with Colima once the interrupted process has exited.
+
 ## Staging releases
 
 Add a `release` object with `command`, `timeoutMs`, and optionally `env`, a list of credential variable names reserved for the release adapter. The release adapter runs in the configuration directory. It reads a JSON request from stdin and writes JSON to stdout.
@@ -98,3 +115,14 @@ TSUMERU_TEST_DOCKER_IMAGE="$(docker image inspect tsumeru-test:local --format '{
 ```
 
 Set `TSUMERU_TEST_DOCKER_SOCKET` if that test should use a different local socket. The CLI uses configured checks and diagnostics. Automatic OSS profiler selection, resuming candidate exploration, and adapters for hosted deployment platforms are future work.
+
+On an Apple silicon Mac with Colima, an active Docker engine can prepare the optional Chromium fixture. The test itself boots and removes two fresh VMs.
+
+```sh
+docker build --provenance=false -t tsumeru-browser-test:local -f test/fixtures/Browser.Containerfile test/fixtures
+docker save -o /tmp/tsumeru-browser-image.tar tsumeru-browser-test:local
+npm run build
+TSUMERU_TEST_VM_IMAGE="$(docker image inspect tsumeru-browser-test:local --format '{{.Id}}')" \
+TSUMERU_TEST_VM_ARCHIVE=/tmp/tsumeru-browser-image.tar \
+node --test --test-name-pattern 'fresh exploration' test/cli.test.mjs
+```

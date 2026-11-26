@@ -4,6 +4,7 @@ import { isAbsolute } from "node:path";
 const command = z.tuple([z.string().min(1)], z.string());
 const duration = z.number().int().min(1).max(2_147_483_647);
 const positive = z.number().positive();
+const imageId = z.string().regex(/^sha256:[a-f0-9]{64}$/, "Expected the full ID of a Docker image");
 const sourcePath = z.string().regex(/^(?:[a-zA-Z0-9_-][a-zA-Z0-9_.-]*\/)*[a-zA-Z0-9_-][a-zA-Z0-9_.-]*\.(?:[cm]?ts|tsx)$/)
   .refine((path) => !/(?:^|\/)(?:tests?|__tests__|__fixtures__)(?:\/|$)|\.(?:test|spec|config|d)\./.test(path));
 
@@ -15,6 +16,7 @@ export const proposal = z.object({
 export const measurement = z.object({
   primary: positive,
   secondary: z.record(z.string(), z.number()),
+  timingsMs: z.record(z.string(), z.number().nonnegative()).optional(),
 });
 
 const task = z.object({ name: z.string().regex(/^[a-zA-Z0-9_-]+$/), command });
@@ -22,8 +24,14 @@ const runner = z.discriminatedUnion("kind", [
   z.strictObject({ kind: z.literal("local") }),
   z.strictObject({
     kind: z.literal("docker"),
-    image: z.string().regex(/^sha256:[a-f0-9]{64}$/, "Expected the full ID of a locally available Docker image"),
+    image: imageId,
     socket: z.string().refine(isAbsolute).default("/var/run/docker.sock"),
+  }),
+  z.strictObject({
+    kind: z.literal("colima"),
+    image: imageId,
+    imageArchive: z.string().refine(isAbsolute),
+    startupTimeoutMs: duration.default(240_000),
   }),
 ]);
 

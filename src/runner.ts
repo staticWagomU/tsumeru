@@ -6,8 +6,10 @@ import type { CommandResult } from "./process.js";
 import { withSnapshot } from "./repository.js";
 import type { Artifact } from "./repository.js";
 
+export type RuntimeRunner = Exclude<Settings["runner"], { kind: "colima" }>;
+
 export async function runEvaluation({ runner, temp, artifact, command, timeoutMs }: {
-  runner: Settings["runner"];
+  runner: RuntimeRunner;
   temp: string;
   artifact: Artifact;
   command: [string, ...string[]];
@@ -23,10 +25,11 @@ export async function runEvaluation({ runner, temp, artifact, command, timeoutMs
   const containerTimeout = Math.ceil(timeoutMs / 1000);
   const result = await execute({
     command: [
-      ...docker, "run", "--name", name, "--rm", "--interactive", "--pull", "never",
+      ...docker, "run", "--name", name, "--rm", "--init", "--interactive", "--pull", "never",
       "--network", "none", "--read-only", "--cap-drop", "ALL", "--security-opt", "no-new-privileges",
       "--user", "1000:1000", "--pids-limit", "128", "--cpus", "2",
       "--memory", "1g", "--memory-swap", "1g",
+      "--shm-size", "128m",
       "--tmpfs", "/workspace:rw,exec,nosuid,nodev,size=512m,uid=1000,gid=1000,mode=0700",
       "--tmpfs", "/tmp:rw,exec,nosuid,nodev,size=256m,mode=1777",
       "--workdir", "/workspace", "--env", "HOME=/tmp", "--entrypoint", "/bin/sh",
