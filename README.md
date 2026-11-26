@@ -51,11 +51,19 @@ Place the JSON file and the scripts that define the evaluation outside the targe
 - **Measure** writes one JSON object to stdout, for example `{"primary": 375, "secondary": {"errorRate": 0, "droppedIterations": 0}}`. Lower primary values are better. Every sample must include the configured secondary metrics, whose ceilings apply across the whole run.
 - **Diagnostics** are optional. Their stdout is available to the proposer and retained in the command log.
 - **Proposer** defaults to the model selected by Codex when no `model` is configured. It runs in read-only mode and returns proposed file contents. A custom proposer uses `{"kind":"command","command":["node","/path/to/proposer.mjs"]}`. Its stdin is JSON request data and stdout is `{"hypothesis":"...","edits":[{"path":"src/items.ts","content":"..."}]}`. An empty edit list ends the search.
-- **Execution environment** should be dedicated to benchmarking. Snapshots isolate file layout, and the runner removes inherited environment variables except a small runtime allowlist. Evaluation executes the candidate through your commands. Use a disposable VM or a container-backed harness when evaluating untrusted code. The local runner itself does not provide an OS sandbox.
+- **Execution environment** should be dedicated to benchmarking. The default `local` runner is for trusted code. Select the Docker runner below to restrict what candidate code can access during checks, measurement, and diagnosis.
 
 The factory measures the starting version against itself to estimate noise. It then alternates the order of candidate and reference measurements and uses the median paired improvement. The final evaluation starts from clean snapshots and compares the candidate directly with the original commit. If the search budget ends before the target is verified, the best passing snapshot and cumulative patch remain available.
 
 Each proposal request includes the current snapshot's commit and primary measurement, along with the five most recent attempts and their hypotheses, verdicts, and measurements when available.
+
+## Isolated evaluation
+
+Add `"runner": {"kind":"docker","image":"sha256:<full local image ID>"}` to the project configuration. Use `docker image inspect <image> --format '{{.Id}}'` to find the full ID. Set `runner.socket` to the absolute path of a different local Docker socket when needed.
+
+Build the image with the project's offline dependencies, evaluation scripts, and tools, along with `sh`, `tar`, and GNU `timeout`. Point `checks`, `measure`, and `diagnostics` at commands inside the image. The image should contain no credentials. Fixture services can communicate over loopback.
+
+Each command runs in a fresh non-root container with external networking disabled, a read-only root filesystem, and limited CPU, memory, and processes. tsumeru streams the snapshot into a disposable workspace without mounting host paths or forwarding host credentials. If Docker is unavailable, the run stops at baseline verification. The proposer and release adapter still use their own execution environments.
 
 ## Staging releases
 
@@ -68,10 +76,25 @@ Add a `release` object with `command`, `timeoutMs`, and optionally `env`, a list
 | `verify` | `expected` | `{"healthy":true}` after checking the exact version and application behavior |
 | `rollback` | `expected`, `deployment` | The restored identity |
 
-The adapter must atomically compare the active deployment with `expected` before replacing it and verify the artifact digest before publishing. The current artifact format is a Git source archive checked in the final evaluation. A staging environment must have a previous healthy deployment to roll back to. Without a release adapter, the run ends at `target-verified`.
+The adapter must atomically compare the active deployment with `expected` before replacing it and verify the artifact digest before publishing. Each mutating request must finish synchronously, or `inspect` must settle any request still in flight before reporting the active identity. The current artifact format is a Git source archive checked in the final evaluation. A staging environment must have a previous healthy deployment to roll back to. Without a release adapter, the run ends at `target-verified`.
+
+If the process is killed during a release, invoke recovery on the original host with the original configuration file.
+
+```sh
+node dist/cli.js recover --run ~/.ai/tsumeru/runs/RUN_ID --config /path/to/trusted/project.json
+```
+
+Recovery checks that the original process and its release adapter have exited. It inspects staging, confirms a healthy release, or rolls back an unhealthy one if staging still serves the recorded deployment. A deployment belonging to another run yields `recovery-conflict` without changes to staging. Retry recovery after a transient adapter error. Run one recovery process per release.
 
 ## Evidence and development
 
 `run.json` records the target, parent and candidate commits, decisions, and terminal status. `evaluation.json` contains the paired measurements. `commands.jsonl` contains command output, elapsed time, and exit status. `release.json` records deployment and recovery. `best.patch` records the cumulative change.
 
-Run `npm test` to exercise the CLI against a local HTTP app and staging adapter, including two improvements, a target miss, an invalid response, an unchanged measurement, an unauthorized edit, a failing initial check, an already-met target, and rollback. The current CLI uses configured checks and diagnostics. Automatic OSS profiler selection, cross-process resume, and adapters for hosted deployment platforms are future work.
+Run `npm test` to exercise the CLI against a local HTTP app and staging adapter, including recovery after a real process kill. To include the Docker integration test, build the fixture image and pass its ID to the test runner.
+
+```sh
+docker build -t tsumeru-test:local -f test/fixtures/Containerfile test/fixtures
+TSUMERU_TEST_DOCKER_IMAGE="$(docker image inspect tsumeru-test:local --format '{{.Id}}')" npm test
+```
+
+Set `TSUMERU_TEST_DOCKER_SOCKET` if that test should use a different local socket. The CLI uses configured checks and diagnostics. Automatic OSS profiler selection, resuming candidate exploration, and adapters for hosted deployment platforms are future work.

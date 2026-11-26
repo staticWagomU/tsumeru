@@ -2,7 +2,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
-import { dirname, join, resolve } from "node:path";
+import { join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { z } from "zod";
 import { proposal, settings } from "./config.js";
@@ -10,11 +10,14 @@ import type { Settings } from "./config.js";
 import { deadline, Evaluation } from "./evaluate.js";
 import { writeJson } from "./json.js";
 import { cancelCommands, execute, processEnv, requireSuccess } from "./process.js";
-import { publish } from "./release.js";
+import { publish, recoverRelease } from "./release.js";
 import { editCandidate, git, gitOutput, isWithin, snapshot, withSnapshot } from "./repository.js";
 import type { Artifact } from "./repository.js";
 
-const usage = "Usage: tsumeru run --repo <path> --config <file> [--goal <text>] [--target <number>] [--out <directory>]";
+const usage = [
+  "Usage: tsumeru run --repo <path> --config <file> [--goal <text>] [--target <number>] [--out <directory>]",
+  "       tsumeru recover --run <run directory> --config <file>",
+].join("\n");
 const defaultGoal = "Reduce the configured performance metric while preserving application behavior.";
 let interrupted = false;
 for (const signal of ["SIGINT", "SIGTERM"] as const) {
@@ -68,10 +71,10 @@ type Attempt = {
   reason?: string;
 };
 
-async function run({ repo, config, configDir, output, runId, goal }: {
+async function run({ repo, config, configFile, output, runId, goal }: {
   repo: string;
   config: Settings;
-  configDir: string;
+  configFile: string;
   output: string;
   runId: string;
   goal: string;
@@ -102,7 +105,7 @@ async function run({ repo, config, configDir, output, runId, goal }: {
         explorationTimeoutMs: config.explorationTimeoutMs, finalTimeoutMs: config.finalTimeoutMs,
       },
       repositoryInfo, base, best, trials, explorationMsRemaining: budget.remaining(),
-      environment: { node: process.version, platform: process.platform, arch: process.arch },
+      environment: { node: process.version, platform: process.platform, arch: process.arch, runner: config.runner },
     });
     return { state, reason, output };
   };
@@ -240,7 +243,7 @@ async function run({ repo, config, configDir, output, runId, goal }: {
       assertRunning();
       if (!config.release) return await save("target-verified", "no release adapter configured");
       await save("publishing");
-      const outcome = await publish({ config: config.release, artifact: verified, runId, output, cwd: configDir });
+      const outcome = await publish({ config: config.release, artifact: verified, runId, output, configFile });
       return await save(outcome);
     }
     const reason = interrupted ? "interrupted" : budget.remaining() === 0 ? "exploration deadline reached" : stopReason;
@@ -259,14 +262,26 @@ async function main() {
   const { positionals, values } = parseArgs({
     allowPositionals: true,
     options: { repo: { type: "string" }, config: { type: "string" }, goal: { type: "string" },
-      target: { type: "string" }, out: { type: "string" }, help: { type: "boolean", short: "h" } },
+      target: { type: "string" }, out: { type: "string" }, run: { type: "string" },
+      help: { type: "boolean", short: "h" } },
   });
   if (values.help) return process.stdout.write(usage + "\n");
-  if (positionals.length !== 1 || positionals[0] !== "run" || !values.repo || !values.config) throw new Error(usage);
+  if (positionals.length !== 1 || !values.config) throw new Error(usage);
+  const command = positionals[0];
+  const file = await realpath(values.config);
+  if (command === "recover") {
+    if (!values.run || values.repo || values.goal || values.target || values.out) throw new Error(usage);
+    const { release } = settings.parse(JSON.parse(await readFile(file, "utf8")));
+    if (!release) throw new Error("Recovery requires the original release configuration");
+    const result = await recoverRelease(await realpath(values.run), release, file);
+    process.stdout.write(JSON.stringify(result) + "\n");
+    if (!["published", "rolled-back", "release-failed"].includes(result.state)) process.exitCode = 1;
+    return;
+  }
+  if (command !== "run" || !values.repo || values.run) throw new Error(usage);
 
   const working = await realpath(values.repo);
   const repo = await realpath(await git(working, "rev-parse", "--show-toplevel"));
-  const file = await realpath(values.config);
   if (isWithin(repo, file)) throw new Error("Use a trusted configuration file outside the target repository");
   const raw: unknown = JSON.parse(await readFile(file, "utf8"));
   const config = settings.parse(raw);
@@ -279,7 +294,7 @@ async function main() {
   const runId = randomUUID();
   const output = join(outputParent, runId);
   await mkdir(output, { mode: 0o700 });
-  const result = await run({ repo, config, configDir: dirname(file), output, runId, goal: values.goal ?? defaultGoal });
+  const result = await run({ repo, config, configFile: file, output, runId, goal: values.goal ?? defaultGoal });
   process.stdout.write(JSON.stringify(result) + "\n");
   const success = ["published", "target-verified", "already-at-target"];
   if (!success.includes(result.state)) process.exitCode = interrupted ? 130 : 1;

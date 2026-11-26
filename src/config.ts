@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { isAbsolute } from "node:path";
 
 const command = z.tuple([z.string().min(1)], z.string());
 const duration = z.number().int().min(1).max(2_147_483_647);
@@ -17,6 +18,15 @@ export const measurement = z.object({
 });
 
 const task = z.object({ name: z.string().regex(/^[a-zA-Z0-9_-]+$/), command });
+const runner = z.discriminatedUnion("kind", [
+  z.strictObject({ kind: z.literal("local") }),
+  z.strictObject({
+    kind: z.literal("docker"),
+    image: z.string().regex(/^sha256:[a-f0-9]{64}$/, "Expected the full ID of a locally available Docker image"),
+    socket: z.string().refine(isAbsolute).default("/var/run/docker.sock"),
+  }),
+]);
+
 export const settings = z.strictObject({
   scenario: z.string().min(1),
   metric: z.string().min(1),
@@ -32,6 +42,7 @@ export const settings = z.strictObject({
   explorationTimeoutMs: duration,
   commandTimeoutMs: duration,
   finalTimeoutMs: duration,
+  runner: runner.default({ kind: "local" }),
   proposer: z.discriminatedUnion("kind", [
     z.strictObject({ kind: z.literal("codex"), model: z.string().min(1).optional() }),
     z.strictObject({ kind: z.literal("command"), command }),

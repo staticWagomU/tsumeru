@@ -1,7 +1,12 @@
-import { rename, writeFile } from "node:fs/promises";
+import { randomUUID } from "node:crypto";
+import { rename, rm, writeFile } from "node:fs/promises";
 
 export async function writeJson(path: string, value: unknown) {
-  const temporary = path + ".tmp";
-  await writeFile(temporary, JSON.stringify(value, null, 2) + "\n");
-  await rename(temporary, path);
+  const temporary = path + "." + randomUUID() + ".tmp";
+  try {
+    await writeFile(temporary, JSON.stringify(value, null, 2) + "\n", { flag: "wx", mode: 0o600 });
+    await rename(temporary, path);
+  } finally {
+    await rm(temporary, { force: true });
+  }
 }

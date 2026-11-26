@@ -1,8 +1,9 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
-import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, readdir, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import test from "node:test";
 
@@ -11,7 +12,7 @@ const fixture = (name) => fileURLToPath(new URL(`./fixtures/${name}.mjs`, import
 const readJSON = async (path) => JSON.parse(await readFile(path, "utf8"));
 const seed = { id: "seed", sha256: "0".repeat(64) };
 
-async function setup(context, { mode = "improve", releaseMode, ...overrides } = {}) {
+async function setup(context, { mode = "improve", releaseMode, container, ...overrides } = {}) {
   const root = await mkdtemp(join(await realpath(tmpdir()), "tsumeru-test-"));
   context.after(() => rm(root, { recursive: true, force: true }));
   const repo = join(root, "repo");
@@ -34,6 +35,8 @@ async function setup(context, { mode = "improve", releaseMode, ...overrides } = 
   const head = git("rev-parse", "HEAD");
   const config = join(root, "config.json");
   const node = process.execPath;
+  const canary = join(root, "host-canary");
+  await writeFile(canary, "host-only test data");
   await writeFile(state, JSON.stringify(seed));
   await writeFile(config, JSON.stringify({
     scenario: "GET /items", metric: "latency in milliseconds", target: 45,
@@ -45,11 +48,25 @@ async function setup(context, { mode = "improve", releaseMode, ...overrides } = 
     explorationTimeoutMs: 25_000, commandTimeoutMs: 5_000, finalTimeoutMs: 10_000,
     proposer: { kind: "command", command: [node, fixture("propose"), mode] },
     ...(releaseMode ? { release: { command: [node, fixture("staging"), state, fixture("http"), releaseMode], timeoutMs: 5000 } } : {}),
+    ...(container ? {
+      runner: container,
+      checks: [
+        { name: "isolation", command: ["node", "/harness/isolation.mjs", canary] },
+        { name: "response-contract", command: ["node", "/harness/http.mjs", "check"] },
+      ],
+      measure: ["node", "/harness/http.mjs", "measure"],
+      explorationTimeoutMs: 85_000, commandTimeoutMs: 10_000, finalTimeoutMs: 20_000,
+    } : {}),
     ...overrides,
   }));
+  const runs = join(root, "runs");
+  const invoke = (...args) => spawnSync(node, [cli, ...args], {
+    encoding: "utf8", timeout: 120_000, env: { ...process.env, TMPDIR: root, TSUMERU_HOST_CANARY: "host-only" },
+  });
+  const start = () => invoke("run", "--repo", repo, "--config", config, "--out", runs);
   return {
     async run() {
-      const result = spawnSync(node, [cli, "run", "--repo", repo, "--config", config, "--out", join(root, "runs")], { encoding: "utf8", timeout: 45_000 });
+      const result = start();
       assert.equal(result.stderr, "");
       assert.ok(result.stdout, JSON.stringify(result.error));
       const summary = JSON.parse(result.stdout);
@@ -58,6 +75,47 @@ async function setup(context, { mode = "improve", releaseMode, ...overrides } = 
       const record = await readJSON(join(summary.output, "run.json"));
       const evidence = await readJSON(join(summary.output, "evaluation.json"));
       return { ...summary, exit: result.status, record, evidence, staging: await readJSON(state) };
+    },
+    async interrupt() {
+      const result = start();
+      assert.equal(result.signal, "SIGKILL", result.stdout + result.stderr);
+      const [id] = await readdir(runs);
+      const output = join(runs, id);
+      assert.equal((await readJSON(join(output, "release.json"))).state, "deploying");
+      assert.equal((await readJSON(state)).id, id);
+      return {
+        id,
+        async recover(expectedState, expectedStatus = 0) {
+          const recovered = invoke("recover", "--run", output, "--config", config);
+          assert.equal(recovered.status, expectedStatus, recovered.stdout + recovered.stderr);
+          assert.equal(JSON.parse(recovered.stdout).state, expectedState);
+          assert.equal((await readJSON(join(output, "run.json"))).state, expectedState);
+          return readJSON(state);
+        },
+        async replaceActive(deployment) {
+          await writeFile(state, JSON.stringify(deployment));
+        },
+        async recoverWithDifferentConfig() {
+          const other = join(root, "other.json");
+          await writeFile(other, await readFile(config));
+          return invoke("recover", "--run", output, "--config", other);
+        },
+        async waitForAdapter() {
+          const { adapterPid } = await readJSON(join(output, "release.json"));
+          const waitUntil = Date.now() + 5_000;
+          while (Date.now() < waitUntil) {
+            try {
+              process.kill(adapterPid, 0);
+            } catch (error) {
+              if (error.code === "ESRCH") return;
+              throw error;
+            }
+            await delay(50);
+          }
+          assert.fail("interrupted release adapter did not exit");
+        },
+        tryRecovery: () => invoke("recover", "--run", output, "--config", config),
+      };
     },
   };
 }
@@ -118,6 +176,33 @@ test("restores the previous deployment if staging health fails", async (context)
   assert.deepEqual(release.previous, seed);
 });
 
+test("recovers and confirms a healthy release after the CLI is killed", async (context) => {
+  const crashed = await (await setup(context, { releaseMode: "crash-healthy" })).interrupt();
+  const wrong = await crashed.recoverWithDifferentConfig();
+  assert.equal(wrong.status, 1);
+  assert.match(wrong.stderr, /same release configuration/);
+  const published = await crashed.recover("published");
+  assert.equal(published.id, crashed.id);
+  assert.deepEqual(await crashed.recover("published"), published);
+});
+
+test("recovers an unhealthy release after the CLI is killed", async (context) => {
+  const crashed = await (await setup(context, { releaseMode: "crash-busy" })).interrupt();
+  const busy = crashed.tryRecovery();
+  assert.equal(busy.status, 1);
+  assert.match(busy.stderr, /adapter process is still running/);
+  await crashed.waitForAdapter();
+  assert.deepEqual(await crashed.recover("rolled-back"), seed);
+  assert.deepEqual(await crashed.recover("rolled-back"), seed);
+});
+
+test("recovery never rolls back a deployment owned by another run", async (context) => {
+  const crashed = await (await setup(context, { releaseMode: "crash-broken" })).interrupt();
+  const foreign = { id: "another-run", sha256: "1".repeat(64) };
+  await crashed.replaceActive(foreign);
+  assert.deepEqual(await crashed.recover("recovery-conflict", 1), foreign);
+});
+
 test("fails closed when a required baseline check cannot pass", async (context) => {
   const result = await (await setup(context, {
     checks: [{ name: "broken-baseline", command: [process.execPath, "-e", "process.exit(1)"] }],
@@ -135,4 +220,23 @@ test("stops before proposing anything if the initial version meets the target", 
   assert.equal(result.exit, 0);
   assert.equal(result.record.trials.length, 0);
   assert.deepEqual(result.staging, seed);
+});
+
+test("fails closed if a configured Docker engine is unavailable", async (context) => {
+  const result = await (await setup(context, {
+    runner: { kind: "docker", image: "sha256:" + "0".repeat(64), socket: "/nonexistent/tsumeru.sock" },
+  })).run();
+  assert.equal(result.state, "insufficient-verification");
+  assert.equal(result.record.trials.length, 0);
+});
+
+const dockerImage = process.env.TSUMERU_TEST_DOCKER_IMAGE;
+test("evaluates candidates in Docker without host files, credentials or network", { skip: !dockerImage }, async (context) => {
+  const result = await (await setup(context, {
+    container: { kind: "docker", image: dockerImage, socket: process.env.TSUMERU_TEST_DOCKER_SOCKET },
+  })).run();
+  assert.equal(result.state, "target-verified", JSON.stringify(result.record));
+  assert.equal(result.record.environment.runner.image, dockerImage);
+  const commands = await readFile(join(result.output, "commands.jsonl"), "utf8");
+  assert.ok(commands.split("\n").filter(Boolean).map((line) => JSON.parse(line)).some(({ name, code }) => name === "isolation" && code === 0));
 });

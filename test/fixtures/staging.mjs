@@ -4,6 +4,7 @@ import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
 
 const [stateFile, checkScript, mode] = process.argv.slice(2);
 const request = JSON.parse(await text(process.stdin));
@@ -15,7 +16,7 @@ if (request.action === "inspect") {
   assert.deepEqual(active, request.expected);
   if (request.action === "verify") {
     if (active.id !== "seed") {
-      if (mode === "broken-health") throw new Error("Staging health check failed");
+      if (mode === "broken-health" || mode === "crash-broken" || mode === "crash-busy") throw new Error("Staging health check failed");
       execFileSync(process.execPath, [checkScript, "check"], { cwd: join(dirname(stateFile), active.id) });
     }
     response = { healthy: true };
@@ -31,6 +32,10 @@ if (request.action === "inspect") {
     }
     await writeFile(stateFile + ".tmp", JSON.stringify(request.deployment));
     await rename(stateFile + ".tmp", stateFile);
+    if (request.action === "deploy" && mode.startsWith("crash-")) {
+      process.kill(process.ppid, "SIGKILL");
+      if (mode === "crash-busy") await delay(2_000);
+    }
     response = request.deployment;
   }
 }

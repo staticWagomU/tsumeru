@@ -3,9 +3,9 @@ import { join } from "node:path";
 import { measurement } from "./config.js";
 import type { Measurement, Settings } from "./config.js";
 import { writeJson } from "./json.js";
-import { execute, requireSuccess } from "./process.js";
-import { withSnapshot } from "./repository.js";
+import { requireSuccess } from "./process.js";
 import type { Artifact } from "./repository.js";
+import { runEvaluation } from "./runner.js";
 
 const median = (samples: number[]) => {
   const sorted = [...samples].sort((a, b) => a - b);
@@ -33,12 +33,13 @@ export class Evaluation {
     artifact: Artifact;
     budget: Deadline;
   }) {
-    return withSnapshot(this.temp, artifact, async (cwd) => {
-      const result = await execute({ command, cwd, timeoutMs: Math.min(budget.remaining(), this.config.commandTimeoutMs) });
-      const entry = { name, commit: artifact.commit, ...result, stdout: result.stdout.toString("utf8") };
-      await appendFile(join(this.output, "commands.jsonl"), JSON.stringify(entry) + "\n");
-      return result;
+    const result = await runEvaluation({
+      runner: this.config.runner, temp: this.temp, artifact, command,
+      timeoutMs: Math.min(budget.remaining(), this.config.commandTimeoutMs),
     });
+    const entry = { name, commit: artifact.commit, ...result, stdout: result.stdout.toString("utf8") };
+    await appendFile(join(this.output, "commands.jsonl"), JSON.stringify(entry) + "\n");
+    return result;
   }
 
   async check(artifact: Artifact, budget: Deadline) {

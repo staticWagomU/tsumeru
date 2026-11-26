@@ -1,5 +1,7 @@
 import { spawn } from "node:child_process";
 import { constants } from "node:os";
+import { Readable } from "node:stream";
+import { pipeline } from "node:stream/promises";
 
 export const processEnv: NodeJS.ProcessEnv = Object.fromEntries(
   ["PATH", "LANG", "LC_ALL", "TMPDIR", "SystemRoot"]
@@ -20,12 +22,13 @@ export function cancelCommands() {
   for (const cancel of active) cancel();
 }
 
-export async function execute({ command: [file, ...args], cwd, timeoutMs, env = processEnv, input, limit = 2_000_000 }: {
+export async function execute({ command: [file, ...args], cwd, timeoutMs, env = processEnv, input, beforeInput, limit = 2_000_000 }: {
   command: readonly [string, ...string[]];
   cwd: string;
   timeoutMs: number;
   env?: NodeJS.ProcessEnv;
-  input?: string;
+  input?: string | Readable;
+  beforeInput?: (pid: number) => Promise<void>;
   limit?: number;
 }): Promise<CommandResult> {
   if (timeoutMs <= 0) throw new Error("Phase budget exhausted");
@@ -37,6 +40,7 @@ export async function execute({ command: [file, ...args], cwd, timeoutMs, env = 
     const stderr: Buffer[] = [];
     let size = 0;
     let stopped: string | null = null;
+    let preparation: Promise<void> | undefined;
     function kill() {
       if (!child.pid) return;
       try {
@@ -60,16 +64,34 @@ export async function execute({ command: [file, ...args], cwd, timeoutMs, env = 
     child.stdout.on("data", (data: Buffer) => collect(data, stdout));
     child.stderr.on("data", (data: Buffer) => collect(data, stderr));
     child.stdin.on("error", () => undefined);
-    child.stdin.end(input);
+    function sendInput() {
+      if (input instanceof Readable) {
+        void pipeline(input, child.stdin).catch((error: unknown) => {
+          if (error instanceof Error && "code" in error && ["EPIPE", "ERR_STREAM_PREMATURE_CLOSE"].includes(String(error.code))) return;
+          stop("failed to stream command input");
+        });
+      } else {
+        child.stdin.end(input);
+      }
+    }
+    if (beforeInput) {
+      child.once("spawn", () => {
+        if (!child.pid) return stop("could not identify command process");
+        preparation = beforeInput(child.pid).then(() => {
+          if (!stopped) sendInput();
+        }).catch(() => stop("could not prepare command input"));
+      });
+    } else sendInput();
     child.once("exit", kill);
     child.once("error", (error) => {
       clearTimeout(timer);
       active.delete(cancel);
       reject(error);
     });
-    child.once("close", (code, signal) => {
+    child.once("close", async (code, signal) => {
       clearTimeout(timer);
       active.delete(cancel);
+      await preparation;
       resolve({ code, signal, stdout: Buffer.concat(stdout), stderr: Buffer.concat(stderr).toString("utf8"), elapsedMs: performance.now() - start, stopped });
     });
   });
