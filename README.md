@@ -19,6 +19,10 @@ node dist/cli.js run --repo /path/to/app --config /path/to/trusted/project.json 
 
 The target must be a Git repository with a root `package.json` and tracked TypeScript source. The initial snapshot comes from `HEAD`. Local changes are recorded in the run log and stay in the original checkout. Use `--target 300` to override the configured target before a run, and `--out /path/to/runs` to override the default output directory, `~/.ai/tsumeru/runs`.
 
+## Run dashboard
+
+Open [web/index.html](web/index.html) in a browser. The dashboard includes a saved browser-fixture run from two Colima VMs. Switch between median latency and individual samples, or open the measurement table to inspect paired measurements. All assets are local and the dashboard can be opened offline.
+
 ## Project configuration
 
 Place the JSON file and the scripts that define the evaluation outside the target repository. Set `allowedFiles` to the exact application files the proposer can edit. The commands are argv arrays. Evaluation and diagnosis commands run in freshly extracted snapshots, so each command must do its own setup, such as starting the test server and loading fixture data.
