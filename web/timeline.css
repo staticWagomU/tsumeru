@@ -131,6 +131,10 @@
   color: #d9d6cc;
 }
 #changes small {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+  overflow: hidden;
   grid-column: 1/-1;
   color: var(--dim);
   font-size: 11px;

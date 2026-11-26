@@ -322,9 +322,9 @@ function eventsFromRun(run, evaluation, patches, { fuzz = [], properties } = {})
     events.push({
       id: "candidate-" + trial.number,
       kind: "CANDIDATE",
-      title: `候補 ${trial.number} · ${trial.hypothesis ?? verdicts[trial.state] ?? trial.state}`,
+      title: `候補 ${trial.number} · ${trial.state === "no-hypothesis" ? verdict : (trial.hypothesis ?? verdict ?? trial.state)}`,
       result: pairResult(candidate),
-      reason: [trial.area, verdict ?? trial.state, trial.reason]
+      reason: [trial.area, trial.state === "no-hypothesis" ? trial.hypothesis : verdict ?? trial.state, trial.reason]
         .filter(Boolean)
         .join(" · "),
       commits: [short(trial.parent), short(trial.artifact?.commit)]
