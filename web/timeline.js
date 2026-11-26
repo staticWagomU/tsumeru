@@ -91,6 +91,7 @@ const phaseNames = {
   BASELINE: "Baseline",
   FUZZ: "Fuzz",
   PROPERTIES: "Properties",
+  HANDOFF: "Project checks",
   CANDIDATE: "Candidate",
   "FINAL VERIFICATION": "Verification",
   "RUN RESULT": "Result",
@@ -261,7 +262,7 @@ function demo() {
     ],
   };
 }
-function eventsFromRun(run, evaluation, patches, { fuzz = [], properties } = {}) {
+function eventsFromRun(run, evaluation, patches, { fuzz = [], properties, projectChecks } = {}) {
   const events = [];
   const metricUnit = /\b(milliseconds|ms)\b/i.test(run.metric) ? " ms" : "";
   const short = (commit) =>
@@ -358,6 +359,13 @@ function eventsFromRun(run, evaluation, patches, { fuzz = [], properties } = {})
     title: run.state,
     reason: [run.reason, ...(run.search?.areas ?? []).map(a => a.name + " — " + (a.stop ?? "探索未完了"))].filter(Boolean).join(" · "),
   });
+  if (projectChecks) {
+    events.push({
+      id: "project-checks", kind: "HANDOFF", title: "採用版のプロジェクト検証",
+      commits: short(projectChecks.commit),
+      reason: [...projectChecks.checks.map(c => c.name + " · " + c.result), projectChecks.note].filter(Boolean).join(" / "),
+    });
+  }
   return events;
 }
 render(demo(), location.hash.slice(1));
@@ -398,7 +406,9 @@ folder.onchange = async () => {
     const propertiesFile = files.get("test-generation.json");
     const properties = propertiesFile && JSON.parse(await propertiesFile.text());
     if (files.has("tests.patch")) patches.set("tests.patch", await files.get("tests.patch").text());
-    const events = eventsFromRun(run, evaluation, patches, { fuzz, properties });
+    const checkFile = files.get("project-verification.json");
+    const projectChecks = checkFile && JSON.parse(await checkFile.text());
+    const events = eventsFromRun(run, evaluation, patches, { fuzz, properties, projectChecks });
     if (location.hash)
       history.replaceState(null, "", location.pathname + location.search);
     render({ ...run, events });

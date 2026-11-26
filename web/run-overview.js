@@ -1,4 +1,4 @@
-const { run, evaluation, verification, patches } = initReportNavigation();
+const { run, evaluation, verification } = initReportNavigation();
 const at = (id) => document.getElementById(id);
 const fmt = (n) =>
   Number.isFinite(n)
@@ -164,6 +164,9 @@ if (verification.fuzz.length) {
     f.cases + "件 · seed " + f.seed,
     "fuzz-" + (props ? 1 : 0),
   );
+}
+for (const c of verification.projectChecks?.checks ?? []) {
+  check(c.name, c.result, "project-checks");
 }
 for (const t of run.trials) {
   const a = el("a", null, "decision-row");

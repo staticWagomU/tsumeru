@@ -33,6 +33,7 @@ async function bundle(dir) {
       patches[t.patchFile] = await optional(join(dir, t.patchFile));
   }
   patches["tests.patch"] = await optional(join(dir, "tests.patch"));
+  const projectChecks = await optional(join(dir, "project-verification.json"));
   const properties = await optional(join(dir, "test-generation.json"));
   const fuzz = await optional(join(dir, "fuzz.jsonl"));
   const display = Object.fromEntries(
@@ -63,6 +64,7 @@ async function bundle(dir) {
     patches,
     verification: {
       properties: properties && JSON.parse(properties),
+      projectChecks: projectChecks && JSON.parse(projectChecks),
       fuzz: fuzz
         ? fuzz
             .split("\n")
