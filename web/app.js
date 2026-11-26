@@ -29,7 +29,7 @@ el("metrics").innerHTML = metrics
 el("timeline").innerHTML = stages
   .map(
     (stage, i) =>
-      `<li><span class="dot" aria-hidden="true">${i === 3 ? "✓" : "·"}</span><div><h3>${names[i]}</h3><p>${stage.commit}</p></div><strong>${stage.median} ms</strong></li>`,
+      `<li><span class="dot" aria-hidden="true">${i === 3 ? "✓" : "·"}</span><div><h3><a href="timeline.html#${["baseline", "candidate-1", "candidate-2", "final-2"][i]}">${names[i]}</a></h3><p>${stage.summary ?? stage.commit}</p></div><strong>${stage.median} ms</strong></li>`,
   )
   .join("");
 el("vms").innerHTML = snapshot.vms

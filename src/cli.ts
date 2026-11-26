@@ -67,6 +67,7 @@ type Attempt = {
   hypothesis?: string;
   artifact?: Artifact;
   changedFiles?: string[];
+  patchFile?: string;
   measurement?: { primary: number; improvementPercent: number };
   state: "no-hypothesis" | "rejected" | "promoted" | "verified" | "evaluation-error";
   reason?: string;
@@ -188,9 +189,11 @@ async function run({ repo, config, configFile, output, runId, goal }: {
           trials.push({ ...entry, state: "rejected", reason: applied.reason });
           continue;
         }
-        const changed = await git(work, "diff", "--name-only", base.commit, applied.commit);
+        const changed = await git(work, "diff", "--name-only", parent.commit, applied.commit);
+        const patchFile = `candidate-${number}.patch`;
+        await git(work, "diff", "--binary", "--output", join(output, patchFile), parent.commit, applied.commit);
         const artifact = await snapshot(work, applied.commit, join(output, `candidate-${number}.tar`));
-        entry = { ...entry, artifact, changedFiles: changed.split("\n") };
+        entry = { ...entry, artifact, patchFile, changedFiles: changed.split("\n") };
         const checks = await evaluator.check(artifact, budget);
         if (checks.kind !== "passed") {
           trials.push({ ...entry, state: "rejected", reason: checks.reason });

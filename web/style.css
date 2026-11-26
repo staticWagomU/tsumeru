@@ -590,3 +590,16 @@ caption {
     font-size: 10px;
   }
 }
+.trace-link {
+  display: flex;
+  justify-content: space-between;
+  border-top: 1px solid var(--border);
+  color: var(--mint);
+  margin-top: 14px;
+  padding-top: 12px;
+  font-size: 12px;
+}
+.history h3 a:hover,
+.trace-link:hover {
+  text-decoration: underline;
+}

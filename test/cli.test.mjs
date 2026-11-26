@@ -139,6 +139,10 @@ test("stacks two measured improvements and publishes the exact verified snapshot
   assert.equal(first.state, "promoted");
   assert.equal(last.state, "verified");
   assert.equal(last.parent, first.artifact.commit);
+  for (const trial of [first, last]) {
+    const patch = await readFile(join(result.output, trial.patchFile), "utf8");
+    assert.equal(patch.match(/^-  await delay\(75\);$/gm)?.length, 1);
+  }
   assert.equal(result.evidence.comparisons.at(-1).reference, result.record.base.commit);
   assert.equal(result.staging.sha256, result.record.best.sha256);
   assert.deepEqual(result.staging, (await readJSON(join(result.output, "release.json"))).current);
@@ -157,6 +161,8 @@ test("rejects a faster candidate with an incomplete API response", async (contex
   const result = await (await setup(context, { mode: "invalid", maxCandidates: 1 })).run();
   assert.equal(result.state, "no-improvement");
   assert.match(result.record.trials[0].reason, /response-contract/);
+  const rejected = result.record.trials[0];
+  assert.match(await readFile(join(result.output, rejected.patchFile), "utf8"), /return \["apple"\]/);
   assert.equal(result.record.best.commit, result.record.base.commit);
 });
 

@@ -21,7 +21,7 @@ The target must be a Git repository with a root `package.json` and tracked TypeS
 
 ## Run dashboard
 
-Open [web/index.html](web/index.html) in a browser. The dashboard includes a saved browser-fixture run from two Colima VMs. Switch between median latency and individual samples, or open the measurement table to inspect paired measurements. All assets are local and the dashboard can be opened offline.
+Open [web/index.html](web/index.html) in a browser. The dashboard includes a saved browser-fixture run from two Colima VMs. Switch between median latency and individual samples, or open the measurement table to inspect paired measurements. Open the improvement timeline to inspect each change and its parent-to-candidate diff. In the timeline, choose **実行フォルダーを開く** and select a CLI run directory to inspect your own hypotheses, measurements, decisions, and patches. New runs write a separate `candidate-N.patch` for each implemented trial, including rejected candidates. Older runs without those patches still show the recorded outcomes. All assets and selected files stay local.
 
 ## Project configuration
 

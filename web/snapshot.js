@@ -18,6 +18,9 @@ const snapshot = {
     },
     {
       name: "Candidate 01",
+      summary: "listItems() の先頭にある75 msの待機を削除",
+      patch:
+        'diff --git a/src/items.ts b/src/items.ts\nindex 469f4ac..87c0dd7 100644\n--- a/src/items.ts\n+++ b/src/items.ts\n@@ -1,6 +1,6 @@\n const delay = (ms: number) => new Promise<void>((done) => setTimeout(done, ms));\n export async function listItems(): Promise<string[]> {\n-  await delay(75);\n+  \n   await delay(75);\n   return ["apple", "banana"];\n }\n',
       commit: "2ce2359",
       samples: [98, 96.8, 98.5],
       reference: [182, 180.2, 178.7],
@@ -26,6 +29,9 @@ const snapshot = {
     },
     {
       name: "Candidate 02",
+      summary: "listItems() に残っていた2回目の75 msの待機を削除",
+      patch:
+        'diff --git a/src/items.ts b/src/items.ts\nindex 87c0dd7..2e3c0a7 100644\n--- a/src/items.ts\n+++ b/src/items.ts\n@@ -1,6 +1,6 @@\n const delay = (ms: number) => new Promise<void>((done) => setTimeout(done, ms));\n export async function listItems(): Promise<string[]> {\n   \n-  await delay(75);\n+  \n   return ["apple", "banana"];\n }\n',
       commit: "4cbee0e",
       samples: [31.6, 32.5, 30.6],
       reference: [97.1, 97.3, 97.1],
