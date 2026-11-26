@@ -13,10 +13,11 @@ import { cancelCommands, execute, processEnv, requireSuccess } from "./process.j
 import { publish, recoverRelease } from "./release.js";
 import { editCandidate, git, gitOutput, isWithin, snapshot, withSnapshot } from "./repository.js";
 import type { Artifact } from "./repository.js";
+import { SearchQueue } from "./search.js";
 import { EvaluationVMs } from "./vm.js";
 
 const usage = [
-  "Usage: tsumeru run --repo <path> --config <file> [--goal <text>] [--target <number>] [--out <directory>]",
+  "Usage: tsumeru run --repo <path> --config <file> [--goal <text>] [--target <number>] [--out <directory>] [--until-exhausted | --stop-at-target]",
   "       tsumeru recover --run <run directory> --config <file>",
 ].join("\n");
 const defaultGoal = "Reduce the configured performance metric while preserving application behavior.";
@@ -63,6 +64,7 @@ async function propose({ config, cwd, temp, prompt, timeoutMs }: {
 type Attempt = {
   number: number;
   parent: string;
+  area?: string;
   diagnostics: { name: string; result: string }[];
   hypothesis?: string;
   artifact?: Artifact;
@@ -93,6 +95,9 @@ async function run({ repo, config, configFile, output, runId, goal }: {
   const trials: Attempt[] = [];
   const seenEdits = new Set<string>();
   const comparisons: object[] = [];
+  const search = config.exploration && new SearchQueue(config.exploration.areas, config.exploration.plateauAttempts);
+  let verifiedTarget = false;
+  let searchEnd: string | undefined;
   let budget = deadline(config.explorationTimeoutMs);
   const save = async (state: string, reason?: string) => {
     if (base && best) {
@@ -106,6 +111,7 @@ async function run({ repo, config, configFile, output, runId, goal }: {
         minImprovementPercent: config.minImprovementPercent, maxCandidates: config.maxCandidates,
         explorationTimeoutMs: config.explorationTimeoutMs, finalTimeoutMs: config.finalTimeoutMs,
       },
+      search: search && { areas: search.areas, plateauAttempts: config.exploration?.plateauAttempts, regressionLimits: config.exploration?.regressionLimits, complete: search.complete, end: searchEnd, verifiedTarget },
       repositoryInfo, base, best, trials, explorationMsRemaining: budget.remaining(),
       environment: { node: process.version, platform: process.platform, arch: process.arch, runner: config.runner },
     });
@@ -145,7 +151,7 @@ async function run({ repo, config, configFile, output, runId, goal }: {
     comparisons.push({ stage: "baseline", ...initial });
     const initialIssue = evaluator.secondaryFailure([...initial.before, ...initial.after]);
     if (initialIssue) return await save("insufficient-verification", initialIssue);
-    if (initial.primary <= config.target && initial.before.every(({ primary }) => primary <= config.target)) {
+    if (!search && initial.primary <= config.target && initial.before.every(({ primary }) => primary <= config.target)) {
       return await save("already-at-target");
     }
     prepared = true;
@@ -153,20 +159,29 @@ async function run({ repo, config, configFile, output, runId, goal }: {
 
     for (let number = 1; number <= config.maxCandidates && budget.remaining() > 0; number += 1) {
       assertRunning();
+      const area = search?.next();
+      if (search && !area) {
+        stopReason = "areas blocked by evaluation errors";
+        break;
+      }
       const parent: Artifact = best;
       await save("exploring");
       const diagnostics = await evaluator.diagnose(parent, budget);
       const prompt = JSON.stringify({
         instruction: "Inspect this source snapshot. Propose one evidence-based performance hypothesis and complete replacement contents for existing allowed files only. Do not change behavior, benchmarks, or test expectations. If no distinct hypothesis is supported, return no edits and explain why.",
+        exploration: area && {
+          focus: area.name, areas: search?.areas, minImprovementPercent: Math.max(config.minImprovementPercent, initial.noisePercent),
+          instruction: "The target is a milestone. Inspect the current snapshot for a distinct, general improvement in the focus area that can clear the minimum for the measured workload. Return no edits with a concrete reason when the evidence does not support another such hypothesis.",
+        },
         goal, scenario: config.scenario, metric: config.metric, target: config.target,
         allowedFiles: config.allowedFiles, parent: parent.commit, diagnostics,
         detectedScripts: Object.keys(manifest.scripts),
         parentMeasurement: { primary: parentPrimary },
-        previousTrials: trials.slice(-5).map(({ number, parent, hypothesis, state, reason, measurement }) => ({
-          number, parent, hypothesis, state, reason, measurement,
+        previousTrials: (search ? trials.filter((trial) => trial.area === area?.name || trial.parent === parent.commit) : trials.slice(-5)).map(({ number, parent, area, hypothesis, state, reason, measurement }) => ({
+          number, parent, area, hypothesis, state, reason, measurement,
         })),
       });
-      let entry: Omit<Attempt, "state" | "reason"> = { number, parent: parent.commit, diagnostics };
+      let entry: Omit<Attempt, "state" | "reason"> = { number, parent: parent.commit, area: area?.name, diagnostics };
       try {
         const candidate = await withSnapshot(temp, parent, (cwd) => propose({
           config, cwd, temp, prompt, timeoutMs: Math.min(config.commandTimeoutMs, budget.remaining()),
@@ -174,6 +189,10 @@ async function run({ repo, config, configFile, output, runId, goal }: {
         entry = { ...entry, hypothesis: candidate.hypothesis };
         if (!candidate.edits.length) {
           trials.push({ ...entry, state: "no-hypothesis" });
+          if (area) {
+            area.stop = "no-hypothesis";
+            continue;
+          }
           stopReason = "distinct hypotheses exhausted";
           break;
         }
@@ -202,13 +221,14 @@ async function run({ repo, config, configFile, output, runId, goal }: {
         const pair = await evaluator.paired(parent, artifact, budget);
         comparisons.push({ stage: "candidate", number, ...pair });
         entry.measurement = { primary: pair.primary, improvementPercent: pair.improvementPercent };
-        const reason = evaluator.secondaryFailure([...pair.before, ...pair.after])
+        const reason = evaluator.secondaryFailure([...pair.before, ...pair.after]) ?? evaluator.regressionFailure(pair)
           ?? (pair.improvementPercent <= Math.max(initial.noisePercent, config.minImprovementPercent) ? "improvement below noise or minimum" : undefined);
         if (reason) {
           trials.push({ ...entry, state: "rejected", reason });
+          if (search && area) search.miss(area);
           continue;
         }
-        if (pair.primary > config.target) {
+        if (!search && pair.primary > config.target) {
           best = artifact;
           parentPrimary = pair.primary;
           trials.push({ ...entry, state: "promoted" });
@@ -226,7 +246,7 @@ async function run({ repo, config, configFile, output, runId, goal }: {
           if (finalChecks.kind !== "passed") return { kind: "rejected", reason: finalChecks.reason } as const;
           return { kind: "measured", comparison: await finalEvaluator.paired(initialArtifact, artifact, finalBudget) } as const;
         }).finally(() => {
-          if (config.runner.kind === "colima") budget = deadline(explorationRemaining);
+          if (!search && config.runner.kind === "colima") budget = deadline(explorationRemaining);
         });
         if (checked.kind === "rejected") {
           trials.push({ ...entry, state: "rejected", reason: checked.reason });
@@ -234,14 +254,27 @@ async function run({ repo, config, configFile, output, runId, goal }: {
         }
         const final = checked.comparison;
         comparisons.push({ stage: "final", number, ...final });
-        const finalIssue = evaluator.secondaryFailure([...final.before, ...final.after]);
+        const finalIssue = evaluator.secondaryFailure([...final.before, ...final.after]) ?? evaluator.regressionFailure(final);
         if (finalIssue) {
           trials.push({ ...entry, state: "rejected", reason: finalIssue });
+          if (search && area) search.miss(area);
           continue;
         }
         const enough = final.improvementPercent > Math.max(initial.noisePercent, config.minImprovementPercent);
+        if (search && area && !enough) {
+          trials.push({ ...entry, state: "rejected", reason: "independent comparison did not confirm a cumulative improvement" });
+          search.miss(area);
+          continue;
+        }
         best = artifact;
         parentPrimary = final.primary;
+        if (search) {
+          verified = artifact;
+          verifiedTarget = final.primary <= config.target;
+          trials.push({ ...entry, state: "verified" });
+          search.advance();
+          continue;
+        }
         if (final.primary > config.target || !enough) {
           trials.push({ ...entry, state: "promoted", reason: "target or cumulative improvement not confirmed by final measurements" });
           continue;
@@ -252,11 +285,20 @@ async function run({ repo, config, configFile, output, runId, goal }: {
       } catch (error) {
         trials.push({ ...entry, state: "evaluation-error", reason: String(error) });
         if (interrupted) break;
+        if (search && area && trials.filter(t => t.parent === parent.commit && t.area === area?.name && t.state === "evaluation-error").length >= 2) {
+          area.stop = "evaluation-error";
+        }
       } finally {
         await writeJson(join(output, "attempts.json"), trials);
       }
     }
     await vms.close("exploration");
+    if (search) {
+      searchEnd = interrupted ? "interrupted" : search.complete ? search.outcome
+        : budget.remaining() === 0 ? "exploration deadline reached" : stopReason;
+      if (!search.complete || interrupted) return await save(interrupted ? "interrupted" : "search-incomplete", searchEnd);
+      if (!verifiedTarget || !config.release) return await save(searchEnd, searchEnd);
+    }
     if (verified) {
       await save("verified");
       assertRunning();
@@ -283,7 +325,7 @@ async function main() {
     allowPositionals: true,
     options: { repo: { type: "string" }, config: { type: "string" }, goal: { type: "string" },
       target: { type: "string" }, out: { type: "string" }, run: { type: "string" },
-      help: { type: "boolean", short: "h" } },
+      "until-exhausted": { type: "boolean" }, "stop-at-target": { type: "boolean" }, help: { type: "boolean", short: "h" } },
   });
   if (values.help) return process.stdout.write(usage + "\n");
   if (positionals.length !== 1 || !values.config) throw new Error(usage);
@@ -305,6 +347,9 @@ async function main() {
   if (isWithin(repo, file)) throw new Error("Use a trusted configuration file outside the target repository");
   const raw: unknown = JSON.parse(await readFile(file, "utf8"));
   const config = settings.parse(raw);
+  if (values["until-exhausted"] && values["stop-at-target"]) throw new Error("Choose one stopping mode");
+  if (values["stop-at-target"] && config.exploration) throw new Error("--stop-at-target cannot override configured search areas or regression limits");
+  if (!values["stop-at-target"]) config.exploration ??= { areas: [config.scenario], plateauAttempts: 3, regressionLimits: {} };
   if (values.target !== undefined) config.target = z.coerce.number().positive().parse(values.target);
   const outputRoot = resolve(values.out ?? join(homedir(), ".ai", "tsumeru", "runs"));
   if (isWithin(repo, outputRoot)) throw new Error("Use an output directory outside the target repository");
@@ -316,7 +361,7 @@ async function main() {
   await mkdir(output, { mode: 0o700 });
   const result = await run({ repo, config, configFile: file, output, runId, goal: values.goal ?? defaultGoal });
   process.stdout.write(JSON.stringify(result) + "\n");
-  const success = ["published", "target-verified", "already-at-target"];
+  const success = ["published", "target-verified", "already-at-target", "search-exhausted", "search-plateau"];
   if (!success.includes(result.state)) process.exitCode = interrupted ? 130 : 1;
 }
 

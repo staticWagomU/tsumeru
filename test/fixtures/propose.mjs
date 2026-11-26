@@ -7,7 +7,9 @@ const request = JSON.parse(await text(process.stdin));
 const mode = process.argv[2];
 let content;
 let hypothesis = `Optimize one stage of ${request.scenario}`;
-if (mode === "invalid") {
+if (mode === "sweep" && request.exploration.focus === "reads" && request.previousTrials.length === 0) {
+  hypothesis = "No eligible read improvement on this parent";
+} else if (mode === "invalid") {
   content = 'export async function listItems() { return ["apple"]; }\n';
 } else if (mode === "neutral") {
   content = source + "\n// Preserve the same behavior and timing.\n";

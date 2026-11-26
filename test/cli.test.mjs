@@ -12,7 +12,7 @@ const fixture = (name) => fileURLToPath(new URL(`./fixtures/${name}.mjs`, import
 const readJSON = async (path) => JSON.parse(await readFile(path, "utf8"));
 const seed = { id: "seed", sha256: "0".repeat(64) };
 
-async function setup(context, { mode = "improve", releaseMode, container, browser = false, ...overrides } = {}) {
+async function setup(context, { mode = "improve", releaseMode, container, browser = false, defaultSearch = false, ...overrides } = {}) {
   const root = await mkdtemp(join(await realpath(tmpdir()), "tsumeru-test-"));
   context.after(() => rm(root, { recursive: true, force: true }));
   const repo = join(root, "repo");
@@ -74,7 +74,8 @@ async function setup(context, { mode = "improve", releaseMode, container, browse
     encoding: "utf8", timeout: browser ? 660_000 : 120_000,
     env: { ...process.env, TMPDIR: root, TSUMERU_HOST_CANARY: "host-only" },
   });
-  const start = () => invoke("run", "--repo", repo, "--config", config, "--out", runs);
+  const start = () => invoke("run", "--repo", repo, "--config", config, "--out", runs,
+    ...(!defaultSearch && !overrides.exploration ? ["--stop-at-target"] : []));
   return {
     async run() {
       const result = start();
@@ -289,4 +290,38 @@ test("checks a real Chromium interaction on fresh exploration and final VMs", { 
   assert.equal(final.reference, result.record.base.commit);
   assert.ok(first.after[0].timingsMs.browserAndServerSetup > 0);
   context.diagnostic(JSON.stringify({ baselineMs: first.primary, finalMs: final.primary, leases }));
+});
+
+test("sweeps all areas on the newest verified parent, even when the baseline meets target", async (context) => {
+  const result = await (await setup(context, {
+    exploration: { areas: ["reads", "render"] }, mode: "sweep", target: 1000,
+    maxCandidates: 8, explorationTimeoutMs: 60_000, releaseMode: "healthy",
+  })).run();
+  assert.equal(result.state, "published");
+  assert.deepEqual(result.record.trials.map(t => [t.area, t.state]), [
+    ["reads", "no-hypothesis"], ["render", "verified"], ["reads", "verified"],
+    ["render", "no-hypothesis"], ["reads", "no-hypothesis"],
+  ]);
+  assert.equal(result.record.search.end, "search-exhausted");
+  assert.ok(result.record.search.complete);
+  assert.equal(result.staging.sha256, result.record.best.sha256);
+});
+
+test("keeps a verified improvement without publishing an incomplete sweep", async (context) => {
+  const result = await (await setup(context, {
+    exploration: { areas: ["reads", "render"] }, target: 1000, maxCandidates: 1, releaseMode: "healthy",
+  })).run();
+  assert.equal(result.state, "search-incomplete");
+  assert.equal(result.reason, "candidate limit reached");
+  assert.equal(result.record.trials[0].state, "verified");
+  assert.notEqual(result.record.base.commit, result.record.best.commit);
+  assert.deepEqual(result.staging, seed);
+});
+
+
+test("ordinary run keeps looking in its scenario after reaching the target", async (context) => {
+  const result = await (await setup(context, { defaultSearch: true, target: 1000, explorationTimeoutMs: 60_000 })).run();
+  assert.equal(result.state, "search-exhausted");
+  assert.deepEqual(result.record.trials.map(t => t.state), ["verified", "verified", "no-hypothesis"]);
+  assert.equal(result.record.search.areas[0].name, "GET /items");
 });

@@ -2,7 +2,7 @@
 
 A software factory that tunes existing TypeScript apps to a measurable performance target.
 
-tsumeru profiles the best passing version, tries one improvement in a fresh snapshot, and promotes it if the required checks and repeated benchmarks support the change. Each accepted change becomes the starting point for the next attempt. When a separate run confirms the target, tsumeru can publish the verified snapshot to a configured staging environment.
+tsumeru profiles the best passing version, tries one improvement in a fresh snapshot, and promotes it if the required checks and repeated benchmarks support the change. Each accepted change becomes the starting point for the next attempt. It continues looking after the target is reached and can publish the independently verified snapshot to staging once the search finishes.
 
 The name combines **TS** (TypeScript) with **詰める** (*tsumeru*, to close the gap).
 
@@ -18,6 +18,28 @@ node dist/cli.js run --repo /path/to/app --config /path/to/trusted/project.json 
 ```
 
 The target must be a Git repository with a root `package.json` and tracked TypeScript source. The initial snapshot comes from `HEAD`. Local changes are recorded in the run log and stay in the original checkout. Use `--target 300` to override the configured target before a run, and `--out /path/to/runs` to override the default output directory, `~/.ai/tsumeru/runs`.
+
+## Continue beyond the target
+
+A normal `tsumeru run` keeps searching the configured scenario after reaching its target. Use `--stop-at-target` for the previous first-target behavior. Existing time and candidate limits still apply. To rotate through multiple areas, add the following field to the project configuration.
+
+```json
+"exploration": {
+  "areas": ["List rendering", "API serialization", "Database waits"],
+  "plateauAttempts": 3,
+  "regressionLimits": { "renderMs": 10, "apiMs": 10 }
+}
+```
+
+The measure command defines the workload. To compare different operations, run them for every version, combine their timings into one fixed primary score, and return their individual timings in `secondary`. Area names guide the proposer. Each regression limit caps the percentage increase in that metric's median relative to the parent and, during independent verification, to the original baseline.
+
+The factory rotates through the areas. Every promotion must improve on its parent, pass a fresh comparison with the original version, and preserve the configured checks. A promotion reopens all areas on the new version. The target controls eligibility for publication. Publication waits until the sweep finishes.
+
+- `search-exhausted` means every area returned no further supported hypothesis on the same version.
+- `search-plateau` means at least one area tried the configured number of distinct measured changes without an acceptable gain, and every other area also finished.
+- `search-incomplete` means the time or attempt budget ended, or evaluation errors prevented coverage. The last independently verified change is kept in `best.patch`. An incomplete sweep does not publish.
+
+The run record includes the focus and outcome of each attempt, the status of each area on the current version, and the search ending even if a release follows.
 
 ## Run dashboard
 
@@ -54,7 +76,7 @@ Place the JSON file and the scripts that define the evaluation outside the targe
 - **Required checks** exit with code zero when the application contract holds. The initial version must pass them too.
 - **Measure** writes one JSON object to stdout, for example `{"primary": 375, "secondary": {"errorRate": 0, "droppedIterations": 0}}`. Lower primary values are better. Every sample must include the configured secondary metrics, whose ceilings apply across the whole run.
 - **Diagnostics** are optional. Their stdout is available to the proposer and retained in the command log.
-- **Proposer** defaults to the model selected by Codex when no `model` is configured. It runs in read-only mode and returns proposed file contents. A custom proposer uses `{"kind":"command","command":["node","/path/to/proposer.mjs"]}`. Its stdin is JSON request data and stdout is `{"hypothesis":"...","edits":[{"path":"src/items.ts","content":"..."}]}`. An empty edit list ends the search.
+- **Proposer** defaults to the model selected by Codex when no `model` is configured. It runs in read-only mode and returns proposed file contents. A custom proposer uses `{"kind":"command","command":["node","/path/to/proposer.mjs"]}`. Its stdin is JSON request data and stdout is `{"hypothesis":"...","edits":[{"path":"src/items.ts","content":"..."}]}`. An empty edit list ends the current area in a sweep, or the run in target mode.
 - **Execution environment** should be dedicated to benchmarking. The default `local` runner is for trusted code. Select the Docker runner below to restrict what candidate code can access during checks, measurement, and diagnosis.
 
 The factory measures the starting version against itself to estimate noise. It then alternates the order of candidate and reference measurements and uses the median paired improvement. The final evaluation starts from clean snapshots and compares the candidate directly with the original commit. If the search budget ends before the target is verified, the best passing snapshot and cumulative patch remain available.

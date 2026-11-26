@@ -289,12 +289,13 @@ function eventsFromRun(run, evaluation, patches) {
       (c) => c.stage === "final" && c.number === trial.number,
     );
     const patch = patches.get(trial.patchFile);
+    const verdict = run.search && trial.state === "verified" ? "独立検証で改善を確認" : verdicts[trial.state];
     events.push({
       id: "candidate-" + trial.number,
       kind: "CANDIDATE",
       title: `候補 ${trial.number} · ${trial.hypothesis ?? verdicts[trial.state] ?? trial.state}`,
       result: pairResult(candidate),
-      reason: [verdicts[trial.state] ?? trial.state, trial.reason]
+      reason: [trial.area, verdict ?? trial.state, trial.reason]
         .filter(Boolean)
         .join(" · "),
       commits: [short(trial.parent), short(trial.artifact?.commit)]
@@ -313,14 +314,14 @@ function eventsFromRun(run, evaluation, patches) {
         title: `候補 ${trial.number} を基点と再比較`,
         result: pairResult(final),
         commits: short(final.reference) + " → " + short(final.candidate),
-        reason: trial.reason ?? verdicts[trial.state],
+        reason: trial.reason ?? verdict,
       });
   }
   events.push({
     id: "outcome",
     kind: "RUN RESULT",
     title: run.state,
-    reason: run.reason,
+    reason: [run.reason, ...(run.search?.areas ?? []).map(a => a.name + " — " + (a.stop ?? "探索未完了"))].filter(Boolean).join(" · "),
   });
   return events;
 }

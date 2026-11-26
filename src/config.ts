@@ -36,6 +36,11 @@ const runner = z.discriminatedUnion("kind", [
 ]);
 
 export const settings = z.strictObject({
+  exploration: z.strictObject({
+    areas: z.array(z.string().trim().min(1)).min(1).refine((names) => new Set(names).size === names.length, "Area names must be unique"),
+    regressionLimits: z.record(z.string(), z.number().nonnegative()).default({}),
+    plateauAttempts: z.number().int().positive().default(3),
+  }).optional(),
   scenario: z.string().min(1),
   metric: z.string().min(1),
   target: positive,

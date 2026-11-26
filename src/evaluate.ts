@@ -55,7 +55,7 @@ export class Evaluation {
     const result = await this.runTask({ name: "measure", command: this.config.measure, artifact, budget });
     const raw: unknown = JSON.parse(requireSuccess(result, "measure"));
     const sample = measurement.parse(raw);
-    for (const name of Object.keys(this.config.secondaryMax)) {
+    for (const name of [...Object.keys(this.config.secondaryMax), ...Object.keys(this.config.exploration?.regressionLimits ?? {})]) {
       if (!Object.hasOwn(sample.secondary, name)) throw new Error(`Required secondary metric missing: ${name}`);
     }
     return sample;
@@ -64,6 +64,14 @@ export class Evaluation {
   secondaryFailure(samples: Measurement[]) {
     for (const [name, limit] of Object.entries(this.config.secondaryMax)) {
       if (samples.some(({ secondary }) => (secondary[name] ?? Infinity) > limit)) return `secondary limit exceeded: ${name}`;
+    }
+  }
+
+  regressionFailure(pair: { before: Measurement[]; after: Measurement[] }) {
+    for (const [name, percent] of Object.entries(this.config.exploration?.regressionLimits ?? {})) {
+      const before = median(pair.before.map(sample => sample.secondary[name]!));
+      const after = median(pair.after.map(sample => sample.secondary[name]!));
+      if (after - before > Math.abs(before) * percent / 100) return `secondary regression: ${name} (${before} → ${after})`;
     }
   }
 
