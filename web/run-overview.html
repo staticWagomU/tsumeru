@@ -1,0 +1,68 @@
+<!doctype html>
+<html lang="ja">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <meta name="color-scheme" content="dark" />
+    <title>Run overview — tsumeru</title>
+    <link rel="stylesheet" href="style.css" />
+    <link rel="stylesheet" href="report.css" />
+  </head>
+  <body>
+    <header class="top">
+      <div class="wrap bar">
+        <a class="brand" href="index.html"
+          ><svg viewBox="0 0 36 36" aria-hidden="true">
+            <path
+              d="m2 11 19-7 13 5-19 7Zm0 8 6-2.3 7 2.7L34 12v5l-19 7Zm0 8 6-2.4 7 2.7L34 20v5l-19 7Z"
+            /></svg
+          >tsumeru</a
+        >
+        <nav aria-label="メインナビゲーション">
+          <a href="index.html" aria-current="page">Overview</a
+          ><a href="timeline.html">Timeline</a>
+        </nav>
+        <span class="workspace"><i></i>Local workspace</span>
+      </div>
+    </header>
+    <main class="wrap dossier">
+      <div class="report-tools">
+        <span id="identity"></span
+        ><label
+          >実行履歴
+          <select id="history-runs" aria-label="表示する実行"></select
+        ></label>
+      </div>
+      <section class="hero report-hero">
+        <div class="hero-body">
+          <h1>Run overview<span>.</span></h1>
+          <p id="scenario"></p>
+          <p id="source"></p>
+        </div>
+        <a id="gain-block"
+          ><span>初期版との改善率</span><strong id="gain"></strong
+          ><small id="gain-note"></small
+        ></a>
+      </section>
+      <div class="report-split">
+        <section class="panel report-panel">
+          <h2>操作別の測定結果</h2>
+          <p id="comparison-label"></p>
+          <div id="operations"></div>
+        </section>
+        <section class="panel report-panel">
+          <h2>検証結果</h2>
+          <div id="checks"></div>
+        </section>
+      </div>
+      <section class="panel report-panel decisions">
+        <h2>改善候補と採否</h2>
+        <div id="decisions"></div>
+      </section>
+      <footer>
+        <span id="status"></span
+        ><a href="timeline.html">タイムラインを開く →</a>
+      </footer>
+    </main>
+  </body>
+</html>

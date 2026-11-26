@@ -1,0 +1,16 @@
+{
+  "name": "tsumeru",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "An autonomous software factory that tunes TypeScript apps to a measurable performance target.",
+  "bin": { "tsumeru": "./dist/cli.js" },
+  "engines": { "node": ">=24" },
+  "scripts": {
+    "build": "tsc",
+    "check": "tsc --noEmit",
+    "test": "npm run build && node --test test/*.test.mjs"
+  },
+  "dependencies": { "zod": "^4.6.7" },
+  "devDependencies": { "@types/node": "^24.19.4", "typescript": "~6.0.3" }
+}

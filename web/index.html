@@ -1,0 +1,114 @@
+<!doctype html>
+<html lang="ja">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <meta name="color-scheme" content="dark" />
+    <title>tsumeru — Run overview</title>
+    <link rel="stylesheet" href="style.css" />
+    <script defer src="snapshot.js"></script>
+    <script defer src="profile.js"></script>
+    <script defer src="app.js"></script>
+  </head>
+  <body id="overview">
+    <header class="top">
+      <div class="wrap bar">
+        <a class="brand" href="#overview" aria-label="tsumeru 実行概要"
+          ><svg viewBox="0 0 36 36" aria-hidden="true">
+            <path
+              d="m2 11 19-7 13 5-19 7Zm0 8 6-2.3 7 2.7L34 12v5l-19 7Zm0 8 6-2.4 7 2.7L34 20v5l-19 7Z"
+            /></svg
+          >tsumeru</a
+        >
+        <nav aria-label="メインナビゲーション">
+          <a href="#overview">Overview</a><a href="timeline.html">Timeline</a
+          ><a href="#measurements">Measurements</a
+          ><a href="#environment">Environment</a>
+        </nav>
+        <span class="workspace"><i></i> Local workspace</span>
+      </div>
+    </header>
+    <main class="wrap">
+      <div class="crumb">
+        <span>Workspace</span><b>/</b><span>Browser fixture</span><b>/</b
+        ><code id="run-short"></code>
+      </div>
+      <section class="hero instrument" aria-labelledby="headline">
+        <div class="hero-body">
+          <span class="eyebrow"><i></i> PERFORMANCE FACTORY</span>
+          <h1 id="headline">Run <br />overview<span>.</span></h1>
+          <p>リスト表示までの応答時間を、目標値まで短縮する。</p>
+          <div class="herometa">
+            <span class="pill"><b>✓</b> 目標達成</span
+            ><span class="run-type">Browser fixture <b>·</b> Colima VM</span>
+          </div>
+        </div>
+        <figure class="profile" aria-label="工程別の応答時間">
+          <figcaption>クリックから描画まで <span>ms</span></figcaption>
+          <div id="profile-plot"></div>
+        </figure>
+      </section>
+      <div class="metric-grid" id="metrics"></div>
+      <div class="panels">
+        <section class="panel chart-panel" id="measurements">
+          <div class="panel-head">
+            <div>
+              <p class="kicker">MEASUREMENTS</p>
+              <h2>応答時間の推移</h2>
+            </div>
+            <div class="segmented" aria-label="グラフ表示">
+              <button id="median" aria-pressed="true">中央値</button
+              ><button id="samples" aria-pressed="false">全サンプル</button>
+            </div>
+          </div>
+          <div class="chart-legend">
+            <span class="legend-line"></span> 操作から描画まで
+            <span class="legend-dash"></span> 目標 65 ms
+          </div>
+          <div id="plot"></div>
+          <div class="chart-foot">
+            <span><i></i> 小さいほど高速</span
+            ><button class="detail" id="open-data">測定データ <b>↗</b></button>
+          </div>
+        </section>
+        <section class="panel history">
+          <div class="panel-head">
+            <div>
+              <p class="kicker">EXECUTION TRACE</p>
+              <h2>実行履歴</h2>
+            </div>
+            <span class="count">4 stages</span>
+          </div>
+          <ol id="timeline"></ol>
+          <a class="trace-link" href="timeline.html"
+            >改善タイムラインを開く <span aria-hidden="true">→</span></a
+          >
+        </section>
+      </div>
+      <section class="panel env" id="environment">
+        <div class="panel-head">
+          <div>
+            <p class="kicker">ENVIRONMENT</p>
+            <h2>検証環境</h2>
+          </div>
+          <span class="count">Colima / arm64</span>
+        </div>
+        <div id="vms"></div>
+      </section>
+      <footer>
+        <span>tsumeru <b>/</b> performance factory</span
+        ><span>ローカル検証の保存記録</span>
+      </footer>
+    </main>
+    <dialog id="data-dialog" aria-labelledby="data-title">
+      <div class="panel-head">
+        <div>
+          <p class="kicker">MEASUREMENT DATA</p>
+          <h2 id="data-title">測定データ</h2>
+        </div>
+        <button id="close-data" aria-label="閉じる">×</button>
+      </div>
+      <div id="data-content"></div>
+    </dialog>
+  </body>
+</html>
