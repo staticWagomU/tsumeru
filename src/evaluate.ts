@@ -2,6 +2,7 @@ import { appendFile } from "node:fs/promises";
 import { join } from "node:path";
 import { measurement } from "./config.js";
 import type { Measurement, Settings } from "./config.js";
+import { passedProperties, type FrozenProperties } from "./properties.js";
 import { requireSuccess } from "./process.js";
 import type { Artifact } from "./repository.js";
 import { runEvaluation } from "./runner.js";
@@ -25,7 +26,7 @@ export const deadline = (ms: number): Deadline => {
 };
 
 export class Evaluation {
-  constructor(private config: Settings, private temp: string, private output: string, private runner: RuntimeRunner) {}
+  constructor(private config: Settings, private temp: string, private output: string, private runner: RuntimeRunner, private properties?: FrozenProperties) {}
 
   async runTask({ name, command, artifact, budget }: {
     name: string;
@@ -47,6 +48,11 @@ export class Evaluation {
       const result = await this.runTask({ ...task, artifact, budget });
       if (result.stopped || result.signal) throw new Error(`${task.name}: ${result.stopped ?? result.signal}`);
       if (result.code !== 0) return { kind: "rejected", reason: `required check failed: ${task.name}` };
+    }
+    if (this.properties) {
+      const result = await this.runTask({ name: "frozen-properties", command: this.properties.command, artifact, budget });
+      if (result.stopped || result.signal) throw new Error("Generated property runner interrupted");
+      if (!passedProperties(this.properties, result)) return { kind: "rejected", reason: "generated property check failed" };
     }
     return { kind: "passed" };
   }

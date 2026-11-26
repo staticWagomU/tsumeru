@@ -152,3 +152,26 @@ TSUMERU_TEST_VM_IMAGE="$(docker image inspect tsumeru-browser-test:local --forma
 TSUMERU_TEST_VM_ARCHIVE=/tmp/tsumeru-browser-image.tar \
 node --test --test-name-pattern 'fresh exploration' test/cli.test.mjs
 ```
+
+## Generate property-based tests and check their mutation sensitivity
+
+For a registered behavior contract, tsumeru must generate reusable property-based tests, run them on reproducible inputs, and verify that they detect deliberate behavioral faults. Enable this requirement for a project with `testGeneration` in its trusted configuration. The directory must already exist in the baseline checkout.
+
+```json
+"testGeneration": {
+  "contract": "Scaling preserves the alpha channel, including fully transparent pixels.",
+  "directory": "src/image",
+  "framework": "node",
+  "command": ["node", "--test", "--test-reporter=tap", "{test}"],
+  "seed": 42,
+  "cases": 128
+}
+```
+
+Before performance exploration, the configured proposer reads the baseline and writes properties for the contract. Each property draws inputs from a seeded generator. The factory runs the suite on the baseline, then applies each proposed fault independently to a disposable copy of an allowed source file. Each property needs at least one associated mutant. Qualification requires the baseline to pass every property and each mutant to trigger its designated assertion. A surviving mutant, a broken test runner, or an invalid mutation stops adoption. A failure reports the seed and case number for replay. This measures sensitivity to the recorded faults only.
+
+An optional `format` argv runs a trusted formatter on the host before qualification. It reads generated TypeScript on stdin and writes the project-formatted source on stdout.
+
+The factory freezes the qualified tests and runs them on each candidate and again during final verification. The test files are included in the cumulative patch and verified artifact. `tests.patch` contains just the qualified tests. `test-generation.json` records their identities, seed, case count and per-mutant verdicts. `test-plan.json` preserves the exact properties and fault edits for inspection.
+
+Use `tsumeru tests --repo /path/to/app --config /path/to/project.json` to qualify tests separately. For Vitest, use `"framework": "vitest"` and a command that runs the selected test file with console output enabled. Each command runs in a clean snapshot and needs access to the project's test dependencies. Custom proposers receive a `task: "generate-tests"` request and return `imports`, `properties` (name and body), and `mutants` (name, property, path, find and replace).

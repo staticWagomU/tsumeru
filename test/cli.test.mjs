@@ -22,6 +22,7 @@ async function setup(context, { mode = "improve", releaseMode, container, browse
   await writeFile(join(repo, "src", "items.ts"), [
     browser ? "const delay = (ms: number) => new Promise<void>((done) => setTimeout(done, ms));"
       : 'import { setTimeout as delay } from "node:timers/promises";',
+    ...(overrides.testGeneration ? ["export function double(input: number) { return input * 2; }"] : []),
     "export async function listItems(): Promise<string[]> {",
     "  await delay(75);",
     "  await delay(75);",
@@ -325,3 +326,39 @@ test("ordinary run keeps looking in its scenario after reaching the target", asy
   assert.deepEqual(result.record.trials.map(t => t.state), ["verified", "verified", "no-hypothesis"]);
   assert.equal(result.record.search.areas[0].name, "GET /items");
 });
+
+const testGeneration = {
+  contract: "Doubling an integer is equivalent to adding it to itself", directory: "src",
+  command: [process.execPath, "--test", "--test-reporter=tap", "{test}"], framework: "node", cases: 50,
+};
+
+test("qualifies a reusable property suite and applies it to candidates and final verification", async context => {
+  const result = await (await setup(context, { testGeneration })).run();
+  assert.equal(result.state, "target-verified", JSON.stringify(result.record));
+  const proof = await readJSON(join(result.output, "test-generation.json"));
+  assert.equal(proof.state, "qualified");
+  assert.deepEqual(proof.mutants.map(m => m.verdict), ["killed"]);
+  const patch = await readFile(join(result.output, "best.patch"), "utf8");
+  assert.ok(patch.includes(proof.path));
+  assert.ok(!patch.includes("return input * 3;"));
+  const log = (await readFile(join(result.output, "commands.jsonl"), "utf8")).trim().split("\n").map(line => JSON.parse(line));
+  assert.equal(log.filter(entry => entry.name === "frozen-properties" && entry.commit === result.record.best.commit).length, 2);
+});
+
+test("rejects an otherwise faster change that violates a generated property", async context => {
+  const result = await (await setup(context, { testGeneration, mode: "property-regression", maxCandidates: 1 })).run();
+  assert.equal(result.state, "no-improvement");
+  assert.equal(result.record.trials[0].reason, "generated property check failed");
+});
+
+for (const [mode, verdict] of [
+  ["equivalent", "survived"], ["invalid-mutant", "invalid"], ["implementation-assertion", "invalid"], ["timeout-mutant", "timeout"],
+]) {
+  test("withholds adoption for " + mode, async context => {
+    const result = await (await setup(context, { testGeneration, mode, commandTimeoutMs: mode === "timeout-mutant" ? 1500 : 5000 })).run();
+    const proof = await readJSON(join(result.output, "test-generation.json"));
+    assert.equal(result.state, "insufficient-verification");
+    assert.equal(proof.mutants[0].verdict, verdict);
+    assert.deepEqual(result.record.trials, []);
+  });
+}

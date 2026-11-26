@@ -5,11 +5,13 @@ import { homedir, tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { z } from "zod";
+import { askModel } from "./author.js";
+import { generateTests, type FrozenProperties } from "./properties.js";
 import { proposal, settings } from "./config.js";
 import type { Settings } from "./config.js";
 import { deadline, Evaluation } from "./evaluate.js";
 import { writeJson } from "./json.js";
-import { cancelCommands, execute, processEnv, requireSuccess } from "./process.js";
+import { cancelCommands } from "./process.js";
 import { publish, recoverRelease } from "./release.js";
 import { editCandidate, git, gitOutput, isWithin, snapshot, withSnapshot } from "./repository.js";
 import type { Artifact } from "./repository.js";
@@ -18,6 +20,7 @@ import { EvaluationVMs } from "./vm.js";
 
 const usage = [
   "Usage: tsumeru run --repo <path> --config <file> [--goal <text>] [--target <number>] [--out <directory>] [--until-exhausted | --stop-at-target]",
+  "       tsumeru tests --repo <path> --config <file> [--out <directory>]",
   "       tsumeru recover --run <run directory> --config <file>",
 ].join("\n");
 const defaultGoal = "Reduce the configured performance metric while preserving application behavior.";
@@ -31,34 +34,6 @@ for (const signal of ["SIGINT", "SIGTERM"] as const) {
 
 function assertRunning() {
   if (interrupted) throw new Error("interrupted");
-}
-
-async function propose({ config, cwd, temp, prompt, timeoutMs }: {
-  config: Settings;
-  cwd: string;
-  temp: string;
-  prompt: string;
-  timeoutMs: number;
-}) {
-  if (config.proposer.kind === "command") {
-    const result = await execute({ command: config.proposer.command, cwd, timeoutMs, input: prompt });
-    return proposal.parse(JSON.parse(requireSuccess(result, "proposer")));
-  }
-  const schemaPath = join(temp, "proposal-schema.json");
-  const responsePath = join(temp, "proposal-response.json");
-  await writeJson(schemaPath, z.toJSONSchema(proposal));
-  await rm(responsePath, { force: true });
-  const model = config.proposer.model ? ["--model", config.proposer.model] : [];
-  const env = { ...processEnv };
-  for (const key of ["HOME", "USER", "LOGNAME", "CODEX_HOME", "OPENAI_API_KEY"]) env[key] = process.env[key];
-  const result = await execute({
-    command: ["codex", "--ask-for-approval", "never", "exec", "--ignore-user-config", "--ignore-rules",
-      "--ephemeral", "--sandbox", "read-only", "--skip-git-repo-check", "--color", "never",
-      "--output-schema", schemaPath, "--output-last-message", responsePath, ...model, "-"],
-    cwd, env, timeoutMs, input: prompt,
-  });
-  requireSuccess(result, "Codex");
-  return proposal.parse(JSON.parse(await readFile(responsePath, "utf8")));
 }
 
 type Attempt = {
@@ -75,19 +50,22 @@ type Attempt = {
   reason?: string;
 };
 
-async function run({ repo, config, configFile, output, runId, goal }: {
+async function run({ repo, config, configFile, output, runId, goal, testsOnly }: {
   repo: string;
   config: Settings;
   configFile: string;
   output: string;
   runId: string;
   goal: string;
+  testsOnly: boolean;
 }) {
   const temp = await mkdtemp(join(await realpath(tmpdir()), "tsumeru-"));
   const work = join(temp, "repository");
   const vms = new EvaluationVMs(config.runner, temp, output);
   let base: Artifact | undefined;
   let best: Artifact | undefined;
+  let original: Artifact | undefined;
+  let properties: FrozenProperties | undefined;
   let repositoryInfo: unknown;
   let prepared = false;
   let verified: Artifact | undefined;
@@ -101,7 +79,7 @@ async function run({ repo, config, configFile, output, runId, goal }: {
   let budget = deadline(config.explorationTimeoutMs);
   const save = async (state: string, reason?: string) => {
     if (base && best) {
-      await writeFile(join(output, "best.patch"), await gitOutput(work, "diff", "--binary", base.commit, best.commit));
+      await writeFile(join(output, "best.patch"), await gitOutput(work, "diff", "--binary", original?.commit ?? base.commit, best.commit));
     }
     await writeJson(join(output, "evaluation.json"), { comparisons });
     await writeJson(join(output, "run.json"), {
@@ -112,7 +90,7 @@ async function run({ repo, config, configFile, output, runId, goal }: {
         explorationTimeoutMs: config.explorationTimeoutMs, finalTimeoutMs: config.finalTimeoutMs,
       },
       search: search && { areas: search.areas, plateauAttempts: config.exploration?.plateauAttempts, regressionLimits: config.exploration?.regressionLimits, complete: search.complete, end: searchEnd, verifiedTarget },
-      repositoryInfo, base, best, trials, explorationMsRemaining: budget.remaining(),
+      repositoryInfo, original, base, best, trials, explorationMsRemaining: budget.remaining(),
       environment: { node: process.version, platform: process.platform, arch: process.arch, runner: config.runner },
     });
     return { state, reason, output };
@@ -139,12 +117,19 @@ async function run({ repo, config, configFile, output, runId, goal }: {
       return await save("insufficient-verification", "Allowed files must be tracked at the starting commit");
     }
 
-    base = best = await snapshot(work, commit, join(output, "base.tar"));
+    original = base = best = await snapshot(work, commit, join(output, "base.tar"));
     await save("verifying-baseline");
     const runner = await vms.start("exploration");
     if (config.runner.kind === "colima") budget = deadline(config.explorationTimeoutMs);
     assertRunning();
-    const evaluator = new Evaluation(config, temp, output, runner);
+    if (config.testGeneration) {
+      await save("qualifying-tests");
+      const qualified = await generateTests(config, temp, work, output, base, new Evaluation(config, temp, output, runner), budget);
+      base = best = qualified.artifact;
+      properties = qualified.properties;
+      if (testsOnly) return await save("tests-qualified");
+    }
+    const evaluator = new Evaluation(config, temp, output, runner, properties);
     const initialChecks = await evaluator.check(base, budget);
     if (initialChecks.kind !== "passed") return await save("insufficient-verification", initialChecks.reason);
     const initial = await evaluator.paired(base, base, budget);
@@ -183,7 +168,7 @@ async function run({ repo, config, configFile, output, runId, goal }: {
       });
       let entry: Omit<Attempt, "state" | "reason"> = { number, parent: parent.commit, area: area?.name, diagnostics };
       try {
-        const candidate = await withSnapshot(temp, parent, (cwd) => propose({
+        const candidate = await withSnapshot(temp, parent, (cwd) => askModel(proposal, {
           config, cwd, temp, prompt, timeoutMs: Math.min(config.commandTimeoutMs, budget.remaining()),
         }));
         entry = { ...entry, hypothesis: candidate.hypothesis };
@@ -241,7 +226,7 @@ async function run({ repo, config, configFile, output, runId, goal }: {
         const checked = await vms.withFinal(async (finalRunner) => {
           assertRunning();
           const finalBudget = deadline(config.finalTimeoutMs);
-          const finalEvaluator = new Evaluation(config, temp, output, finalRunner);
+          const finalEvaluator = new Evaluation(config, temp, output, finalRunner, properties);
           const finalChecks = await finalEvaluator.check(artifact, finalBudget);
           if (finalChecks.kind !== "passed") return { kind: "rejected", reason: finalChecks.reason } as const;
           return { kind: "measured", comparison: await finalEvaluator.paired(initialArtifact, artifact, finalBudget) } as const;
@@ -340,13 +325,14 @@ async function main() {
     if (!["published", "rolled-back", "release-failed"].includes(result.state)) process.exitCode = 1;
     return;
   }
-  if (command !== "run" || !values.repo || values.run) throw new Error(usage);
+  if (!["run", "tests"].includes(command!) || !values.repo || values.run) throw new Error(usage);
 
   const working = await realpath(values.repo);
   const repo = await realpath(await git(working, "rev-parse", "--show-toplevel"));
   if (isWithin(repo, file)) throw new Error("Use a trusted configuration file outside the target repository");
   const raw: unknown = JSON.parse(await readFile(file, "utf8"));
   const config = settings.parse(raw);
+  if (command === "tests" && !config.testGeneration) throw new Error("tests requires testGeneration configuration");
   if (values["until-exhausted"] && values["stop-at-target"]) throw new Error("Choose one stopping mode");
   if (values["stop-at-target"] && config.exploration) throw new Error("--stop-at-target cannot override configured search areas or regression limits");
   if (!values["stop-at-target"]) config.exploration ??= { areas: [config.scenario], plateauAttempts: 3, regressionLimits: {} };
@@ -359,9 +345,9 @@ async function main() {
   const runId = randomUUID();
   const output = join(outputParent, runId);
   await mkdir(output, { mode: 0o700 });
-  const result = await run({ repo, config, configFile: file, output, runId, goal: values.goal ?? defaultGoal });
+  const result = await run({ repo, config, configFile: file, output, runId, testsOnly: command === "tests", goal: values.goal ?? defaultGoal });
   process.stdout.write(JSON.stringify(result) + "\n");
-  const success = ["published", "target-verified", "already-at-target", "search-exhausted", "search-plateau"];
+  const success = ["tests-qualified", "published", "target-verified", "already-at-target", "search-exhausted", "search-plateau"];
   if (!success.includes(result.state)) process.exitCode = interrupted ? 130 : 1;
 }
 

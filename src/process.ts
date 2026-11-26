@@ -46,7 +46,11 @@ export async function execute({ command: [file, ...args], cwd, timeoutMs, env = 
       try {
         process.kill(grouped ? -child.pid : child.pid, constants.signals.SIGKILL);
       } catch (error) {
-        if (!(error instanceof Error && "code" in error && error.code === "ESRCH")) throw error;
+        if (error instanceof Error && "code" in error && error.code === "ESRCH") return;
+        // Group cleanup can race with the final exit notification on macOS.
+        // Preserve a timeout or interruption so its run still records a verdict.
+        stopped ??= `could not confirm process cleanup: ${String(error)}`;
+        if (child.exitCode === null && child.signalCode === null) child.kill("SIGKILL");
       }
     }
     function stop(reason: string) {

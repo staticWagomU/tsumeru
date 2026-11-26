@@ -36,6 +36,15 @@ const runner = z.discriminatedUnion("kind", [
 ]);
 
 export const settings = z.strictObject({
+  testGeneration: z.strictObject({
+    contract: z.string().trim().min(1),
+    directory: z.string().regex(/^(?:[a-zA-Z0-9_-]+\/)*[a-zA-Z0-9_-]+$/),
+    framework: z.enum(["vitest", "node"]),
+    command: command.refine(args => args.includes("{test}"), "Include a {test} argument"),
+    format: command.optional(),
+    seed: z.number().int().min(0).max(0xffffffff).default(42),
+    cases: z.number().int().min(10).max(10000).default(100),
+  }).optional(),
   exploration: z.strictObject({
     areas: z.array(z.string().trim().min(1)).min(1).refine((names) => new Set(names).size === names.length, "Area names must be unique"),
     regressionLimits: z.record(z.string(), z.number().nonnegative()).default({}),
