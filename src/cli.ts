@@ -56,6 +56,18 @@ async function propose({ config, cwd, temp, prompt, timeoutMs }: {
   return proposal.parse(JSON.parse(await readFile(responsePath, "utf8")));
 }
 
+type Attempt = {
+  number: number;
+  parent: string;
+  diagnostics: { name: string; result: string }[];
+  hypothesis?: string;
+  artifact?: Artifact;
+  changedFiles?: string[];
+  measurement?: { primary: number; improvementPercent: number };
+  state: "no-hypothesis" | "rejected" | "promoted" | "verified" | "evaluation-error";
+  reason?: string;
+};
+
 async function run({ repo, config, configDir, output, runId, goal }: {
   repo: string;
   config: Settings;
@@ -73,7 +85,7 @@ async function run({ repo, config, configDir, output, runId, goal }: {
   let prepared = false;
   let verified: Artifact | undefined;
   let stopReason = "candidate limit reached";
-  const trials: { state: string; reason?: string }[] = [];
+  const trials: Attempt[] = [];
   const seenEdits = new Set<string>();
   const comparisons: object[] = [];
   const budget = deadline(config.explorationTimeoutMs);
@@ -128,6 +140,7 @@ async function run({ repo, config, configDir, output, runId, goal }: {
       return await save("already-at-target");
     }
     prepared = true;
+    let parentPrimary = initial.primary;
 
     for (let number = 1; number <= config.maxCandidates && budget.remaining() > 0; number += 1) {
       assertRunning();
@@ -139,10 +152,12 @@ async function run({ repo, config, configDir, output, runId, goal }: {
         goal, scenario: config.scenario, metric: config.metric, target: config.target,
         allowedFiles: config.allowedFiles, parent: parent.commit, diagnostics,
         detectedScripts: Object.keys(manifest.scripts),
-        previousTrials: trials.slice(-5).map(({ state, reason }) => ({ state, reason })),
-        latestMeasurements: comparisons.at(-1),
+        parentMeasurement: { primary: parentPrimary },
+        previousTrials: trials.slice(-5).map(({ number, parent, hypothesis, state, reason, measurement }) => ({
+          number, parent, hypothesis, state, reason, measurement,
+        })),
       });
-      let entry: object = { number, parent: parent.commit, diagnostics };
+      let entry: Omit<Attempt, "state" | "reason"> = { number, parent: parent.commit, diagnostics };
       try {
         const candidate = await withSnapshot(temp, parent, (cwd) => propose({
           config, cwd, temp, prompt, timeoutMs: Math.min(config.commandTimeoutMs, budget.remaining()),
@@ -175,6 +190,7 @@ async function run({ repo, config, configDir, output, runId, goal }: {
         }
         const pair = await evaluator.paired(parent, artifact, budget);
         comparisons.push({ stage: "candidate", number, ...pair });
+        entry.measurement = { primary: pair.primary, improvementPercent: pair.improvementPercent };
         const reason = evaluator.secondaryFailure([...pair.before, ...pair.after])
           ?? (pair.improvementPercent <= Math.max(initial.noisePercent, config.minImprovementPercent) ? "improvement below noise or minimum" : undefined);
         if (reason) {
@@ -183,6 +199,7 @@ async function run({ repo, config, configDir, output, runId, goal }: {
         }
         if (pair.primary > config.target) {
           best = artifact;
+          parentPrimary = pair.primary;
           trials.push({ ...entry, state: "promoted" });
           continue;
         }
@@ -203,6 +220,7 @@ async function run({ repo, config, configDir, output, runId, goal }: {
         }
         const enough = final.improvementPercent > Math.max(initial.noisePercent, config.minImprovementPercent);
         best = artifact;
+        parentPrimary = final.primary;
         if (final.primary > config.target || !enough) {
           trials.push({ ...entry, state: "promoted", reason: "target or cumulative improvement not confirmed by final measurements" });
           continue;

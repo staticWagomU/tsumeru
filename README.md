@@ -55,6 +55,8 @@ Place the JSON file and the scripts that define the evaluation outside the targe
 
 The factory measures the starting version against itself to estimate noise. It then alternates the order of candidate and reference measurements and uses the median paired improvement. The final evaluation starts from clean snapshots and compares the candidate directly with the original commit. If the search budget ends before the target is verified, the best passing snapshot and cumulative patch remain available.
 
+Each proposal request includes the current snapshot's commit and primary measurement, along with the five most recent attempts and their hypotheses, verdicts, and measurements when available.
+
 ## Staging releases
 
 Add a `release` object with `command`, `timeoutMs`, and optionally `env`, a list of credential variable names reserved for the release adapter. The release adapter runs in the configuration directory. It reads a JSON request from stdin and writes JSON to stdout.

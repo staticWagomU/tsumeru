@@ -97,6 +97,12 @@ test("rejects a change with no measurable performance gain", async (context) => 
   assert.match(result.record.trials[0].reason, /below noise or minimum/);
 });
 
+test("passes the current version's measurement and rejected hypotheses to the next proposer", async (context) => {
+  const result = await (await setup(context, { mode: "learn-from-rejection" })).run();
+  assert.equal(result.state, "target-verified", JSON.stringify(result.record.trials));
+  assert.deepEqual(result.record.trials.map(({ state }) => state), ["rejected", "promoted", "verified"]);
+});
+
 test("rejects edits beyond the allowlist", async (context) => {
   const result = await (await setup(context, { mode: "unauthorized", maxCandidates: 1 })).run();
   assert.equal(result.state, "no-improvement");
