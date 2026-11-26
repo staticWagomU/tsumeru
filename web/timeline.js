@@ -143,6 +143,16 @@ function inspect(event) {
     inspector.append(readout);
   }
   if (event.reason) inspector.append(node("p", event.reason, "outcome"));
+  for (const comparison of event.differences ?? []) {
+    const figure = node("figure", null, "diff evidence");
+    figure.append(node("figcaption", comparison.label));
+    for (const [label, value] of comparison.rows) {
+      const row = node("div", null, "evidence-row");
+      row.append(node("span", label), node("code", value));
+      figure.append(row);
+    }
+    inspector.append(figure);
+  }
   if (event.patch)
     inspector.append(
       diffView(event.patch, event.fileLabel || "親コミットからの差分"),
@@ -155,7 +165,7 @@ let activeReport;
 function selectStage(id) {
   const events = activeReport.events;
   const selected =
-    events.find((event) => event.id === id) ??
+    events.find((event) => event.id === id || (id && event.alias === id)) ??
     events.find((event) => event.kind === "CANDIDATE") ??
     events[0];
   for (const link of byId("changes").querySelectorAll("a")) {
@@ -262,7 +272,7 @@ function demo() {
     ],
   };
 }
-function eventsFromRun(run, evaluation, patches, { fuzz = [], properties, projectChecks } = {}) {
+function eventsFromRun(run, evaluation, patches, { fuzz = [], properties, mutants = [], projectChecks } = {}) {
   const events = [];
   const metricUnit = /\b(milliseconds|ms)\b/i.test(run.metric) ? " ms" : "";
   const short = (commit) =>
@@ -275,17 +285,35 @@ function eventsFromRun(run, evaluation, patches, { fuzz = [], properties, projec
       c.improvementPercent,
       metricUnit,
     );
-  const addFuzz = (stage, commit, label) => {
+  const addFuzz = (stage, commit, label, source) => {
     for (const record of fuzz.filter(r => r.stage === stage && r.commit === commit)) {
       const verdict = { passed: "全件一致", mismatch: "出力不一致", error: "実行エラー" }[record.status];
+      const rows = [["シード", record.seed]];
+      if (record.completed != null)
+        rows.push(["一致した入力", record.completed + " / " + record.cases + " 件"]);
+      if (record.status === "passed") rows.push(["出力の差分", "0 件"]);
+      if (record.status === "mismatch") {
+        rows.push(["最初の不一致", "ケース " + record.completed + "（0 始まり）"]);
+        if (record.difference) {
+          rows.push(
+            ["比較した項目", record.difference.field],
+            ["参照版の値", JSON.stringify(record.difference.expected)],
+            ["検証版の値", JSON.stringify(record.difference.actual)],
+          );
+        } else {
+          rows.push(["比較した値", "期待値と実際の値は記録されていません。"]);
+        }
+      }
+      if (record.status === "error") rows.push(["出力の差分", "実行エラーのため判定できません。"]);
       events.push({
-        id: "fuzz-" + events.length, kind: "FUZZ", commits: short(commit),
+        id: "fuzz-" + events.length,
+        alias: "fuzz-" + stage + "-" + commit,
+        kind: "FUZZ",
+        commits: short(commit),
         title: label + "の差分ファジング · " + (verdict ?? record.status),
-        reason: [
-          `シード ${record.seed}`, `${record.completed ?? 0} / ${record.cases} 件一致`,
-          record.status === "mismatch" ? "不一致ケース番号 " + record.completed : undefined,
-          record.detail ?? record.reason,
-        ].filter(Boolean).join(" · "),
+        reason: record.detail ?? record.reason,
+        differences: [{ label: "参照版と検証版の出力比較", rows }],
+        ...(source ?? { patchNote: "基点の検証です。改善候補のコード差分は、候補の Fuzz で確認できます。" }),
       });
     }
   };
@@ -298,7 +326,15 @@ function eventsFromRun(run, evaluation, patches, { fuzz = [], properties, projec
         ...(properties.mutants ?? []).map(m => m.property + " / " + m.name + " — " + m.verdict),
         properties.reason,
       ].filter(Boolean).join(" · "),
-      patch: patches.get("tests.patch"), fileLabel: properties.path,
+      patch: patches.get("tests.patch"), fileLabel: ["生成テストのコード差分", properties.path].filter(Boolean).join(" · "),
+      differences: (properties.mutants ?? []).flatMap(result => {
+        const m = mutants.find(m => m.name === result.name && m.property === result.property);
+        if (!m) return [];
+        return [{
+          label: "変異テスト · " + m.name + " · " + result.verdict,
+          rows: [["対象", m.path], ["元のコード", m.find], ["変異", m.replace]],
+        }];
+      }),
     });
   }
   addFuzz("baseline", run.base?.commit, "基点");
@@ -323,6 +359,11 @@ function eventsFromRun(run, evaluation, patches, { fuzz = [], properties, projec
       (c) => c.stage === "final" && c.number === trial.number,
     );
     const patch = patches.get(trial.patchFile);
+    const source = {
+      patch,
+      fileLabel: `候補 ${trial.number} のコード差分 · ${short(trial.parent)} → ${short(trial.artifact?.commit)}`,
+      patchNote: "この候補のコード差分は保存されていません。",
+    };
     const verdict = run.search && trial.state === "verified" ? "独立検証で改善を確認" : verdicts[trial.state];
     events.push({
       id: "candidate-" + trial.number,
@@ -341,8 +382,8 @@ function eventsFromRun(run, evaluation, patches, { fuzz = [], properties, projec
         ? "この候補の差分ファイルは保存されていません。"
         : "コード変更を記録する前に終了しました。",
     });
-    addFuzz("candidate", trial.artifact?.commit, "候補 " + trial.number);
-    addFuzz("final", trial.artifact?.commit, "候補 " + trial.number + " 最終版");
+    addFuzz("candidate", trial.artifact?.commit, "候補 " + trial.number, source);
+    addFuzz("final", trial.artifact?.commit, "候補 " + trial.number + " 最終版", source);
     if (final)
       events.push({
         id: "final-" + trial.number,
@@ -351,6 +392,7 @@ function eventsFromRun(run, evaluation, patches, { fuzz = [], properties, projec
         result: pairResult(final),
         commits: short(final.reference) + " → " + short(final.candidate),
         reason: trial.reason ?? verdict,
+        ...source,
       });
   }
   events.push({
@@ -408,7 +450,9 @@ folder.onchange = async () => {
     if (files.has("tests.patch")) patches.set("tests.patch", await files.get("tests.patch").text());
     const checkFile = files.get("project-verification.json");
     const projectChecks = checkFile && JSON.parse(await checkFile.text());
-    const events = eventsFromRun(run, evaluation, patches, { fuzz, properties, projectChecks });
+    const plan = files.get("test-plan.json");
+    const mutants = plan ? JSON.parse(await plan.text()).mutants : [];
+    const events = eventsFromRun(run, evaluation, patches, { fuzz, properties, mutants, projectChecks });
     if (location.hash)
       history.replaceState(null, "", location.pathname + location.search);
     render({ ...run, events });

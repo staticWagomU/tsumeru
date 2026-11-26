@@ -15,3 +15,8 @@ test("partial passes, seed drift, runner failure and timeouts cannot qualify a c
     { ...result(0, { seed: 8, completed: 16 }), stopped: "timeout" },
   ]) assert.throws(() => judgeFuzz(observation, 8, 16));
 });
+test("preserves observed values on mismatch and rejects contradictory passes", () => {
+  const difference = { field: "image.data[3]", expected: 0, actual: 255 };
+  assert.deepEqual(judgeFuzz(result(1, { seed: 8, completed: 0, detail: "alpha", difference }), 8, 16).difference, difference);
+  assert.throws(() => judgeFuzz(result(0, { seed: 8, completed: 16, difference }), 8, 16));
+});

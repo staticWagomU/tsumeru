@@ -190,6 +190,8 @@ Configure a trusted harness to generate valid inputs for the operation and compa
 
 The baseline, each candidate that passes prior checks, and its independent final verification use the same seed and case count. The harness prints a single JSON object with numeric `seed` and `completed` (the number of matching cases). A full pass exits zero. On the first difference it adds a nonempty `detail` string and exits one. The zero-based failing case index equals `completed`. Replaying the same harness with the recorded seed reproduces that input. Unexpected errors, partial passes and timeouts invalidate the evaluation. Each invocation is recorded in `fuzz.jsonl` and shown in the run timeline.
 
+A mismatch may also include a `difference` object, for example `{"field":"result.data[3]","expected":0,"actual":255}`. Use a scalar JSON value for each side. The timeline shows these observed values separately from the candidate’s source patch. Older records with only a description still display it.
+
 Export a linked, offline Overview and Timeline for real runs. Pass the newest run first, followed by earlier runs to include in the history selector. Both pages preserve the selected run when navigating. Open `index.html` in the output directory to inspect the independently verified gains, operation timings, check results and candidate decisions.
 
 ```sh

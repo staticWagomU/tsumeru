@@ -35,6 +35,7 @@ async function bundle(dir) {
   patches["tests.patch"] = await optional(join(dir, "tests.patch"));
   const projectChecks = await optional(join(dir, "project-verification.json"));
   const properties = await optional(join(dir, "test-generation.json"));
+  const plan = await optional(join(dir, "test-plan.json"));
   const fuzz = await optional(join(dir, "fuzz.jsonl"));
   const display = Object.fromEntries(
     ["runId", "state", "reason", "scenario", "metric", "target", "search"].map(
@@ -64,11 +65,11 @@ async function bundle(dir) {
     patches,
     verification: {
       properties: properties && JSON.parse(properties),
+      mutants: plan ? JSON.parse(plan).mutants : [],
       projectChecks: projectChecks && JSON.parse(projectChecks),
       fuzz: fuzz
         ? fuzz
             .split("\n")
-            .slice(0, -1)
             .filter(Boolean)
             .map((l) => JSON.parse(l))
         : [],

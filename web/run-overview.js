@@ -150,19 +150,22 @@ if (props) {
   );
 }
 if (verification.fuzz.length) {
-  const f = verification.fuzz[0];
+  const records = verification.fuzz;
+  const f = records.find(r => r.stage === "baseline") ?? records[0];
+  const selected = records.find(r => r.status !== "passed") ?? records.at(-1);
+  const fuzzStage = r => "fuzz-" + r.stage + "-" + r.commit;
   check(
     "差分ファジング",
     verification.fuzz.filter((r) => r.status === "passed").length +
       " / " +
       verification.fuzz.length +
       "走行合格",
-    "fuzz-" + (props ? 1 : 0),
+    fuzzStage(selected),
   );
   check(
     "入力コーパス",
     f.cases + "件 · seed " + f.seed,
-    "fuzz-" + (props ? 1 : 0),
+    fuzzStage(f),
   );
 }
 for (const c of verification.projectChecks?.checks ?? []) {

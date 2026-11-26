@@ -226,6 +226,16 @@
   font: 600 12px/1.5 var(--mono);
   overflow-wrap: anywhere;
 }
+.evidence-row {
+  display: grid;
+  grid-template-columns: minmax(7em, 24%) minmax(0, 1fr);
+  gap: 12px;
+  padding: 7px 12px;
+  border-top: 1px solid #363b35;
+  font-size: 13px;
+}
+.evidence-row > span { color: var(--dim); }
+.evidence-row code { white-space: pre-wrap; overflow-wrap: anywhere; }
 .diff-controls {
   gap: 9px;
 }
